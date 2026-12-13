@@ -908,7 +908,7 @@ const BILLERS = [
 ];
 const BILL_KIND = { energy: ['⚡', 'bills'], water: ['💧', 'bills'], council: ['🏛️', 'bills'], tv: ['📺', 'bills'], broadband: ['🌐', 'bills'], mobile: ['📱', 'bills'], insurance: ['🛡️', 'bills'], other: ['🧾', 'bills'] };
 function looksLikeBill(full) {
-  const billy = [/bill reference|your (latest )?bill\b|bill date|this bill/i, /\bmeter\b|tariff|kwh|standing charge/i, /council tax|band [A-H]\b/i, /policy (number|schedule|document)|premium|renewal/i, /direct debit (collection|amount|payment)|monthly (payment|direct debit|instalment)/i, /water|sewerage|wastewater/i, /broadband|landline|airtime/i, /tv licen[cs]e/i].filter(re => re.test(full)).length;
+  const billy = [/bill reference|your (latest )?bill\b|bill date|date of bill|this bill|(water|council tax|energy) bill/i, /instal?ments?\b|payment plan|payment schedule/i, /\bmeter\b|tariff|kwh|standing charge/i, /council tax|band [A-H]\b/i, /policy (number|schedule|document)|premium|renewal/i, /direct debit (collection|amount|payment)|monthly (payment|direct debit|instalment)/i, /water|sewerage|wastewater/i, /broadband|landline|airtime/i, /tv licen[cs]e/i].filter(re => re.test(full)).length;
   const stmt = [/sort\s*code/i, /account\s*(number|no\.?)[:\s]*\d{8}\b/i, /balance brought forward|brought forward/i, /money (in|out)|paid (in|out)/i, /credit limit|minimum payment/i].filter(re => re.test(full)).length;
   return billy >= 2 && stmt === 0;
 }
@@ -930,20 +930,45 @@ function parseBill(pages, fileName) {
   else info.kind = /kwh|tariff|meter/i.test(full) ? 'energy' : /water|sewerage/i.test(full) ? 'water' : /policy|premium|insur/i.test(full) ? 'insurance' : /broadband|landline/i.test(full) ? 'broadband' : 'other';
   // what it is
   const elec = /electricity/i.test(full), gas = /\bgas\b/i.test(full);
-  const insType = /home|buildings|contents/i.test(full) ? 'Home insurance' : /\bcar\b|motor|vehicle/i.test(full) ? 'Car insurance' : /\bpet\b/i.test(full) ? 'Pet insurance' : /life (insurance|cover)/i.test(full) ? 'Life insurance' : 'Insurance';
+  const insType = /car insurance|motor (insurance|policy)|vehicle|registration (number|mark)|make and model|\bcar\b/i.test(full) ? 'Car insurance' : /home insurance|household|buildings|contents|\bhome\b(?! address)/i.test(full) ? 'Home insurance' : /van insurance/i.test(full) ? 'Van insurance' : /travel insurance/i.test(full) ? 'Travel insurance' : /\bpet\b/i.test(full) ? 'Pet insurance' : /life (insurance|cover)/i.test(full) ? 'Life insurance' : 'Insurance';
   info.what = { energy: elec && gas ? 'Gas & electricity' : elec ? 'Electricity' : gas ? 'Gas' : 'Energy', water: 'Water', council: 'Council tax', tv: 'TV licence', broadband: 'Broadband', mobile: 'Mobile phone', insurance: insType, other: 'Bill' }[info.kind];
   info.name = info.kind === 'council' ? 'Council tax' : info.supplier ? `${info.what} (${info.supplier})` : info.what;
   // how much and how often
   let m;
-  if ((m = full.match(/direct debit (?:collection|payment|amount)s?\s*(?:of|is|will be)?[^£\n]{0,40}?£\s?([\d,]+\.\d{2})/i)) || (m = full.match(/(?:monthly|regular) (?:direct debit|payment|instalment|amount)s?(?: amount)?(?: (?:is|will be|of))?[^£\n]{0,30}?£\s?([\d,]+\.\d{2})/i)) || (m = full.match(/£\s?([\d,]+\.\d{2})\s*(?:a|per|each|every)\s*month/i))) { info.amount = moneyIn(m[1]); info.freq = 'monthly'; info.how = /direct debit/i.test(m[0]) ? 'Direct Debit' : ''; }
+  // a number of instalments: "10 monthly payments of £21.28", "deposit of £53.51 followed by 11 monthly instalments of £53.51"
+  const inst = full.match(/(\d{1,2})\s+(?:further |remaining |subsequent |equal |consecutive )*(?:monthly )?(?:instal?ments?|payments|direct debits?|collections)\s+(?:of|at)\s+£\s?([\d,]+\.\d{2})/i);
+  const deposit = inst && /deposit[^\n]{0,40}followed by/i.test(full);
+  // a payment schedule: lines with a date and an amount ("01 April 2026   £231.00")
+  const sched = lines.map(l => l.match(new RegExp('^\\s*(?:\\w+\\s+)?' + DATE_RE + '[^£\\d]{0,30}£\\s?([\\d,]+\\.\\d{2})\\s*$', 'i'))).filter(Boolean).map(x => ({ d: wordDate(x[1]), amt: moneyIn(x[2]) })).filter(x => x.d);
+  if (sched.length >= 3) {
+    const counts = {}; sched.forEach(x => { counts[x.amt] = (counts[x.amt] || 0) + 1; });
+    const amt = +Object.entries(counts).sort((a, b) => b[1] - a[1])[0][0];
+    const ms = [...new Set(sched.map(x => +x.d.slice(5, 7)))];
+    if (sched.length <= 12 && ms.length === sched.length) {
+      info.amount = amt; info.freq = 'monthly'; info.instalments = sched.length; info.payDay = +sched[sched.length > 1 ? 1 : 0].d.slice(8);
+      if (ms.length < 12) info.months = [...ms].sort((a, b) => ((a - ms[0] + 12) % 12) - ((b - ms[0] + 12) % 12));
+      const up = sched.find(x => x.d >= todayISO()); if (up) info.next = up.d;
+    }
+  }
+  if (!info.amount && inst) {
+    const n = +inst[1] + (deposit ? 1 : 0);
+    info.amount = moneyIn(inst[2]); info.freq = 'monthly'; info.instalments = n;
+    if (n >= 8 && n <= 11 && !deposit && info.kind !== 'insurance') {
+      const st = full.match(new RegExp('(?:starting|first (?:payment|instal?ment)(?: (?:is|will be))?(?: due)?(?: on)?|from)\\s+' + DATE_RE, 'i'));
+      const m0 = st && wordDate(st[1]) ? +wordDate(st[1]).slice(5, 7) : 4;  // most councils and water companies start in April
+      info.months = Array.from({ length: n }, (_, i) => ((m0 - 1 + i) % 12) + 1);
+    }
+  }
+  if (info.amount) { if (!info.how && /direct debit/i.test(full)) info.how = 'Direct Debit'; }
+  else if ((m = full.match(/direct debit (?:collection|payment|amount)s?\s*(?:of|is|will be)?[^£\n]{0,40}?£\s?([\d,]+\.\d{2})/i)) || (m = full.match(/(?:monthly|regular) (?:direct debit|payment|instalment|amount)s?(?: amount)?(?: (?:is|will be|of))?[^£\n]{0,30}?£\s?([\d,]+\.\d{2})/i)) || (m = full.match(/£\s?([\d,]+\.\d{2})\s*(?:a|per|each|every)\s*month/i))) { info.amount = moneyIn(m[1]); info.freq = 'monthly'; info.how = /direct debit/i.test(full) ? 'Direct Debit' : ''; }
   else if ((m = full.match(/(\d{1,2}) (?:monthly )?instal?ments? of £\s?([\d,]+\.\d{2})/i))) { info.amount = moneyIn(m[2]); info.freq = 'monthly'; info.instalments = +m[1]; }
   else if ((m = full.match(/£\s?([\d,]+\.\d{2})\s*(?:a|per|each)\s*quarter/i))) { info.amount = moneyIn(m[1]); info.freq = 'quarterly'; }
   const ddDate = full.match(new RegExp('direct debit (?:collection|payment)s?\\s+(?:on\\s+)?' + DATE_RE, 'i')) || full.match(new RegExp('(?:collect(?:ed)?|take|paid)[^\\n]{0,30}?on\\s+' + DATE_RE, 'i'));
   const ddDay = full.match(/(?:on or (?:around|after) the|on the)\s+(\d{1,2})(?:st|nd|rd|th)\s+(?:of each|every|each) month/i);
-  info.payDay = ddDay ? +ddDay[1] : ddDate && wordDate(ddDate[1]) ? +wordDate(ddDate[1]).slice(8) : null;
+  if (!info.payDay) info.payDay = ddDay ? +ddDay[1] : ddDate && wordDate(ddDate[1]) ? +wordDate(ddDate[1]).slice(8) : null;
   const yearly = [...full.matchAll(/£\s?([\d,]+\.\d{2})\s*(?:a|per)\s*year\b/gi)].map(x => moneyIn(x[1]));
   if (yearly.length) info.annual = r2(sum(yearly));
-  const premium = first(/(?:total (?:annual )?(?:premium|amount payable|cost)|annual premium|(?:total )?amount payable|council tax (?:payable|for the year)[^£\n]*)[^£\n]{0,30}?£\s?([\d,]+\.\d{2})/i);
+  const premium = first(/(?:total (?:annual )?(?:premium|amount payable|cost)|annual premium|(?:total )?amount payable|total charges for the year|annual charges?|council tax (?:payable|for the year)[^£\n]*)[^£\n]{0,30}?£\s?([\d,]+\.\d{2})/i);
   if (premium && !info.annual) info.annual = moneyIn(premium);
   if (!info.amount && info.annual) { info.amount = info.annual; info.freq = 'yearly'; }
   info.total = moneyIn(first(/total (?:charges for (?:this )?bill|amount (?:due|to pay)|to pay|due|bill)[^£\n]{0,25}?£\s?([\d,]+\.\d{2})/i) || first(/amount due[^£\n]{0,25}?£\s?([\d,]+\.\d{2})/i));
@@ -955,22 +980,88 @@ function parseBill(pages, fileName) {
   info.billDate = bd ? wordDate(bd[1]) : null;
   const per = full.match(new RegExp(DATE_RE + '\\s*(?:-|–|to)\\s*' + DATE_RE, 'i'));
   if (per) info.period = [wordDate(per[1]), wordDate(per[2])];
+  // insurance: the cover period's end is the renewal date; payments usually come out on the day it started
+  if (info.kind === 'insurance' && info.period && info.period[1] && !info.renewal) info.renewal = info.period[1];
+  const startD = full.match(new RegExp('(?:policy start date|start date|cover starts?(?: on)?|inception date)[:\\s]+' + DATE_RE, 'i'));
+  if (info.kind === 'insurance' && info.freq === 'monthly' && !info.payDay) { const s0 = startD ? wordDate(startD[1]) : info.period && info.period[0]; if (s0) info.payDay = +s0.slice(8); }
+  if (info.renewal && info.renewal < todayISO() && info.kind === 'insurance') info.renewal = null;
   info.ok = !!(info.amount || info.total || info.annual);
   return info;
 }
-async function handleBillFiles(files) {
-  ui.billQueue = [];
-  toast('Reading…');
-  for (const f of files) {
-    try {
-      const pages = await pdfLines(f), full = pages.flat().map(r => r.text).join('\n');
-      if (!full.trim()) { toast(`${f.name} is a scanned picture, so it can't be read. Add that bill by hand.`); continue; }
-      if (!looksLikeBill(full)) { const st = await parsePdfStatement(f, pages); if (st.rows.length) { toast(`${f.name} looks like a bank statement. Use “Add statements” for that.`); continue; } }
-      const info = parseBill(pages, f.name);
-      if (info.ok) ui.billQueue.push(info); else toast(`Couldn't find the amount in ${f.name}. Add that bill by hand.`);
-    } catch (e) { toast(`Couldn't read ${f.name}`); }
+/* reading photos & scanned PDFs: text recognition (tesseract.js) runs on the phone, nothing is uploaded */
+let ocrWorker = null;
+const isImageFile = f => /^image\//.test(f.type) || /\.(jpe?g|png|webp|gif|bmp|heic|heif)$/i.test(f.name);
+const isPdfFile = f => f.type === 'application/pdf' || /\.pdf$/i.test(f.name);
+function loadScript(src) { return new Promise((res, rej) => { const el = document.createElement('script'); el.src = src; el.onload = res; el.onerror = () => rej(new Error('Could not load ' + src)); document.head.appendChild(el); }); }
+async function getOcr(onProgress) {
+  if (ocrWorker) return ocrWorker;
+  if (!window.Tesseract) await loadScript('ocr/tesseract.min.js');
+  const abs = p => new URL(p, location.href).href;
+  ocrWorker = await Tesseract.createWorker('eng', 1, { workerPath: abs('ocr/worker.min.js'), corePath: abs('ocr'), langPath: abs('ocr'), logger: m => onProgress && onProgress(m) });
+  return ocrWorker;
+}
+async function stopOcr() { if (ocrWorker) { const w = ocrWorker; ocrWorker = null; try { await w.terminate(); } catch (e) { } } }
+async function imageCanvas(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file, { imageOrientation: 'from-image' }); }
+  catch (e) { bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(file); }); }
+  const w = bmp.width, h = bmp.height, k = Math.min(2, 2400 / Math.max(w, h));
+  const c = document.createElement('canvas'); c.width = Math.round(w * k); c.height = Math.round(h * k);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.filter = 'grayscale(1) contrast(1.35)'; g.drawImage(bmp, 0, 0, c.width, c.height);
+  return c;
+}
+async function pdfCanvases(file, max = 3) {
+  const lib = await loadPdfJs(), doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()) }).promise, out = [];
+  for (let i = 1; i <= Math.min(max, doc.numPages); i++) {
+    const pg = await doc.getPage(i), v1 = pg.getViewport({ scale: 1 }), vp = pg.getViewport({ scale: Math.min(3, 2400 / Math.max(v1.width, v1.height)) });
+    const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+    const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+    await pg.render({ canvasContext: g, viewport: vp }).promise; out.push(c);
   }
-  nextBillSheet();
+  return out;
+}
+// tidy what the reader gets wrong most often on bills: £ read as E/f/€, letter O in amounts, stray spaces
+const ocrTidy = t => t.replace(/(^|[\s(:])[Ef€]\s?(?=\d[\d,]*[.,]\d{2}\b)/g, '$1£').replace(/£\s+(?=\d)/g, '£').replace(/(£\d{1,3}(?:,\d{3})*) (\d{2})(?=$|[\s,.;)])/gm, '$1.$2').replace(/(£\d[\d,]*)[.,]\s?([0-9Oo]{2})\b/g, (m, a, b) => `${a}.${b.replace(/[Oo]/g, '0')}`);
+async function readPictures(canvases, label, status) {
+  const ocr = await getOcr(m => {
+    if (/loading|initializ/i.test(m.status) && !ui.ocrReady) status(`Getting the text reader ready… ${Math.round((m.progress || 0) * 100)}%`, 'The first time only, this downloads about 7 MB. After that it works offline.');
+    else if (/recogni/i.test(m.status)) status(`Reading ${label}… ${Math.round((m.progress || 0) * 100)}%`);
+  });
+  ui.ocrReady = true; const pages = [];
+  for (const c of canvases) { const { data } = await ocr.recognize(c); pages.push(ocrTidy(data.text || '').split('\n').map(t => t.replace(/\s+/g, ' ').trim()).filter(Boolean).map(text => ({ text }))); }
+  return pages;
+}
+function readingSheet(title, note) {
+  if (!$('#ocrMsg')) openSheet(`<h2>📷 Reading your bill</h2><p id="ocrMsg" class="small"></p><div class="bar"><span id="ocrBar" style="width:0%"></span></div><p id="ocrNote" class="tiny muted"></p><p class="tiny muted">The text is read on this phone. Nothing is uploaded.</p>`);
+  $('#ocrMsg').textContent = title; if (note != null) $('#ocrNote').textContent = note;
+  const pc = title.match(/(\d+)%/); if (pc) $('#ocrBar').style.width = pc[1] + '%';
+}
+async function handleBillFiles(files, keepQueue) {
+  if (!keepQueue || !ui.billQueue) ui.billQueue = [];
+  const list = [...files]; let usedOcr = false;
+  for (const [i, f] of list.entries()) {
+    const label = list.length > 1 ? `${f.name} (${i + 1} of ${list.length})` : 'your bill';
+    try {
+      let pages, fromPhoto = '';
+      if (isPdfFile(f)) {
+        pages = await pdfLines(f);
+        if (pages.flat().map(r => r.text).join('').replace(/\s/g, '').length < 40) { usedOcr = true; fromPhoto = 'scanned PDF'; readingSheet(`Reading ${label}…`, ''); pages = await readPictures(await pdfCanvases(f), label, readingSheet); }
+      } else if (isImageFile(f)) {
+        usedOcr = true; fromPhoto = 'photo'; readingSheet(`Reading ${label}…`, '');
+        let c; try { c = await imageCanvas(f); } catch (e) { toast(`${f.name}: this kind of picture can't be opened. Try a JPG or screenshot.`); continue; }
+        pages = await readPictures([c], label, readingSheet);
+      } else { toast(`${f.name} isn't a PDF or a photo`); continue; }
+      const full = pages.flat().map(r => r.text).join('\n');
+      if (full.replace(/\s/g, '').length < 40) { toast(`Couldn't make out any writing in ${f.name}. Try a sharper, flatter photo in good light.`); continue; }
+      if (!fromPhoto && !looksLikeBill(full)) { const st = await parsePdfStatement(f, pages); if (st.rows.length) { toast(`${f.name} looks like a bank statement. Use “Add statements” for that.`); continue; } }
+      const info = parseBill(pages, f.name); info.fromPhoto = fromPhoto;
+      if (info.ok) ui.billQueue.push(info);
+      else toast(`Couldn't find the amount in ${f.name}. ${fromPhoto ? 'Try a closer photo of the part showing what you pay, or a' : 'Add that bill by hand, or try a'} PDF from their website or app.`);
+    } catch (e) { console.error(e); toast(/load|fetch|network/i.test(String(e)) ? 'The text reader needs the internet the first time. Try again when you’re online.' : `Couldn't read ${f.name}`); }
+  }
+  if (usedOcr) stopOcr();
+  if (ui.billQueue.length) nextBillSheet(); else if ($('#ocrMsg')) closeSheet();
 }
 function nextBillSheet() {
   const info = (ui.billQueue || []).shift();
@@ -980,42 +1071,47 @@ function nextBillSheet() {
 function existingBillFor(info) {
   return state.bills.find(b => !b.toAccount && ((info.match && hasWords(`${b.name} ${(b.match || '').replace(/\|/g, ' ')}`, info.match)) || (info.supplier && hasWords(b.name, info.supplier)) || (info.kind === 'council' && /council/i.test(b.name))));
 }
-function nextDayOfMonth(day) {
+function nextDayOfMonth(day, months) {
   const t = new Date(), d = new Date(t.getFullYear(), t.getMonth(), Math.min(28, day));
   if (iso(d) < todayISO()) d.setMonth(d.getMonth() + 1);
+  for (let i = 0; months && i < 12 && !months.includes(d.getMonth() + 1); i++) d.setMonth(d.getMonth() + 1);
   return iso(d);
 }
 function billPdfSheet(info) {
   ui.billInfo = info;
   const ex = existingBillFor(info), k = BILL_KIND[info.kind] || BILL_KIND.other;
-  const next = info.payDay ? nextDayOfMonth(info.payDay) : info.freq === 'yearly' && info.renewal ? info.renewal : ex ? (nextDue(ex) || '') : '';
+  const next = info.next || (info.payDay ? nextDayOfMonth(info.payDay, info.months) : info.freq === 'yearly' && info.renewal ? info.renewal : ex ? (nextDue(ex) || '') : '');
   const facts = [];
-  if (info.amount && info.freq === 'monthly') facts.push(`You pay <b>${money(info.amount)} a month</b>${info.how ? ` by ${info.how}` : ''}${info.payDay ? `, around the ${ordinal(info.payDay)}` : ''}${info.instalments ? ` (${info.instalments} instalments a year)` : ''}`);
+  if (info.amount && info.freq === 'monthly') facts.push(`You pay <b>${money(info.amount)} a month</b>${info.how ? ` by ${info.how}` : ''}${info.payDay ? `, around the ${ordinal(info.payDay)}` : ''}${info.months ? ` (${payMonthsText(info.months)})` : info.instalments ? ` (${info.instalments} payments)` : ''}`);
   else if (info.amount) facts.push(`It costs <b>${money(info.amount)}</b> ${FREQ[info.freq] ? FREQ[info.freq].label.toLowerCase() : ''}`);
   if (info.total) facts.push(`This bill: ${money(info.total)}${info.period && info.period[0] && info.period[1] ? ` for ${fmtDay(info.period[0])} – ${fmtDay(info.period[1])}` : ''}`);
   if (info.annual && info.freq !== 'yearly') facts.push(`Estimated cost for the year: ${money(info.annual, true)} (about ${money(info.annual / 12)} a month)`);
   if (info.balance != null) facts.push(info.owed === true ? `Account balance: <b class="bad">${money(info.balance)} owed</b> (in debit)` : info.owed === false ? `Account balance: <b class="good">${money(info.balance)} in credit</b>` : `Account balance: ${money(info.balance)}`);
   if (info.renewal) facts.push(`${info.kind === 'energy' ? 'Price fixed until' : 'Renews'} <b>${fmtDay(info.renewal)}</b>. You'll get a reminder a month before`);
   let tip = '';
+  const nPay = info.months ? info.months.length : 12;
   if (info.freq === 'monthly' && info.amount && info.annual) {
-    const diff = r2(info.amount * 12 - info.annual);
+    const diff = r2(info.amount * nPay - info.annual);
     if (Math.abs(diff) > info.annual * 0.08) tip = diff > 0
-      ? `Your payments add up to ${money(info.amount * 12, true)} a year, about ${money(diff, true)} more than the ${money(info.annual, true)} estimate.${info.owed ? ` That extra is probably paying off the ${money(info.balance, true)} you owe them. Once that's cleared, ask them to lower your Direct Debit.` : ' You may be building up credit; you can ask for it back or to pay less.'}`
-      : `Your payments add up to ${money(info.amount * 12, true)} a year, about ${money(-diff, true)} less than the ${money(info.annual, true)} estimate, so expect your Direct Debit to go up.`;
+      ? `Your payments add up to ${money(info.amount * nPay, true)} a year, about ${money(diff, true)} more than the ${money(info.annual, true)} estimate.${info.owed ? ` That extra is probably paying off the ${money(info.balance, true)} you owe them. Once that's cleared, ask them to lower your Direct Debit.` : ' You may be building up credit; you can ask for it back or to pay less.'}`
+      : `Your payments add up to ${money(info.amount * nPay, true)} a year, about ${money(-diff, true)} less than the ${money(info.annual, true)} estimate, so expect your Direct Debit to go up.`;
   }
-  if (!tip && info.owed && info.balance > (info.amount || 0)) tip = `You owe them ${money(info.balance)}, more than a month's payment. Worth checking your Direct Debit is high enough.`;
+  if (!tip && info.owed && info.balance > (info.amount || 0) && info.kind !== 'council') tip = `You owe them ${money(info.balance)}, more than a month's payment. Worth checking your Direct Debit is high enough.`;
+  const photo = info.fromPhoto ? `<div class="banner warn small">📷 Read from a ${info.fromPhoto}. Photos are easy to misread, so <b>check the amounts and dates</b> against your bill before saving.</div>` : '';
   openSheet(`<h2>📄 Read from your bill</h2>
     <div class="banner"><div class="row" style="align-items:flex-start"><span class="emoji">${k[0]}</span><div class="grow"><b>${esc(info.supplier || info.what)}</b><div class="tiny muted">${esc(info.what)}${info.billDate ? ` · bill dated ${fmtDay(info.billDate)}` : ''}</div></div></div>
       <ul class="facts small">${facts.map(f => `<li>${f}</li>`).join('')}</ul></div>
-    ${tip ? `<div class="banner warn small">💡 ${tip}</div>` : ''}
+    ${photo}${tip ? `<div class="banner warn small">💡 ${tip}</div>` : ''}
     <label class="field"><span>Save as</span><select id="bpTarget">${ex ? `<option value="${ex.id}">Update “${esc(ex.name)}”</option>` : ''}<option value="">Add as a new bill</option></select></label>
     <div class="field-row" style="grid-template-columns:70px 1fr"><label class="field"><span>Emoji</span><input type="text" id="bEmoji" value="${k[0]}" maxlength="4" style="text-align:center"></label><label class="field"><span>Name</span><input type="text" id="bName" value="${esc(ex ? ex.name : info.name)}"></label></div>
     <div class="field-row"><label class="field"><span>Amount (£)</span><input type="text" inputmode="decimal" id="bAmt" value="${info.amount ? info.amount.toFixed(2) : ''}"></label><label class="field"><span>How often</span><select id="bFreq">${freqOptions(info.freq || 'monthly')}</select></label></div>
+    ${monthsBox(info.months)}
     <div class="field-row"><label class="field"><span>Next payment</span><input type="date" id="bStart" value="${next}"></label><label class="field"><span>Paid from</span><select id="bAcc">${accountOptions(ex ? ex.accountId : defaultAccountId(), { cards: true, none: '— not set —' })}</select></label></div>
     <label class="field"><span>${info.kind === 'energy' ? 'Price fixed until / renewal' : 'Renewal / contract end'}</span><input type="date" id="bRenew" value="${info.renewal || (ex && ex.renewal) || ''}"></label>
     <button class="btn primary block" data-act="bill-pdf-save">Save</button>
     <button class="btn block" style="margin-top:8px" data-act="bill-pdf-skip">${(ui.billQueue || []).length ? 'Skip this one' : 'Cancel'}</button>
     <p class="tiny muted">The bill was read on this phone and isn't kept. Only the details above are saved.</p>`);
+  ui.billSheetOpen = true;
 }
 function saveBillPdf() {
   const info = ui.billInfo, name = $('#bName').value.trim(), amount = r2(parseMoney($('#bAmt').value)), start = $('#bStart').value;
@@ -1023,7 +1119,7 @@ function saveBillPdf() {
   if (!(amount > 0)) return toast('Enter the amount');
   if (!start) return toast('Enter when the next payment is');
   const k = BILL_KIND[info.kind] || BILL_KIND.other;
-  const fields = { name, emoji: $('#bEmoji').value.trim() || k[0], amount, freq: $('#bFreq').value, start, accountId: $('#bAcc').value, renewal: $('#bRenew').value,
+  const fields = { name, emoji: $('#bEmoji').value.trim() || k[0], amount, freq: $('#bFreq').value, start, accountId: $('#bAcc').value, renewal: $('#bRenew').value, months: monthsFromBox(),
     info: { supplier: info.supplier || '', billDate: info.billDate || todayISO(), total: info.total, balance: info.balance, owed: info.owed, annual: info.annual } };
   const id = $('#bpTarget').value, b = id && state.bills.find(x => x.id === id);
   if (b) { Object.assign(b, fields); if (info.match) b.match = [...new Set([...(b.match || '').split('|'), ...info.match.split('|')].filter(Boolean))].join('|'); }
@@ -1330,8 +1426,10 @@ async function nextImportFile() {
   Object.assign(imp, { n: imp.total - imp.queue.length, step: 'loading', fileName: file.name, src: null, header: null, data: null, map: null, pdf: null, rows: null, account: null, detected: false });
   render();
   try {
+    if (isImageFile(file)) { (imp.pictures = imp.pictures || []).push(file); imp.results.push({ name: file.name, n: 0, bill: true }); return nextImportFile(); }
     if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
       const pages = await pdfLines(file), full = pages.flat().map(r => r.text).join('\n');
+      if (full.replace(/\s/g, '').length < 40) { (imp.pictures = imp.pictures || []).push(file); imp.results.push({ name: file.name, n: 0, bill: true }); return nextImportFile(); }
       if (full.trim() && looksLikeBill(full)) { const info = parseBill(pages, file.name); if (info.ok) { (ui.billQueue = ui.billQueue || []).push(info); imp.results.push({ name: file.name, n: 0, bill: true }); return nextImportFile(); } }
       const res = await parsePdfStatement(file, pages);
       if (!res.rows.length) { imp.results.push({ name: file.name, n: 0, failed: true }); toast(`Couldn’t find any transactions in ${file.name}`); return nextImportFile(); }
@@ -1418,7 +1516,7 @@ function viewImport() {
   if (imp.step === 'pick') {
     return `<div class="card"><h2>Choose your statements</h2>
       <p class="small muted" style="margin-top:0">PDF or CSV, and as many as you like in one go (your account, the joint account, cards…). They're read on this phone and never uploaded anywhere.</p>
-      <label class="btn primary block" for="impFile">Choose statement files</label><input type="file" id="impFile" accept=".pdf,.csv,application/pdf,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain" multiple hidden>
+      <label class="btn primary block" for="impFile">Choose statement files</label><input type="file" id="impFile" accept=".pdf,.csv,application/pdf,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain,image/*" multiple hidden>
       <p class="tiny muted">The first time, it asks which account each statement belongs to. After that it recognises them by the sort code, account number or card number.</p>
       <details><summary class="small muted">Tips</summary><div class="small muted">
       <p>PDF statements from your banking app or website work. Scanned paper statements (photos) don't.</p>
@@ -1556,11 +1654,12 @@ function commitImport() {
   nextImportFile();
 }
 function finishImports() {
-  const res = ui.imp.results.filter(r => !r.failed && !r.bill);
+  const res = ui.imp.results.filter(r => !r.failed && !r.bill), pictures = ui.imp.pictures || [];
   ui.imp = null; ui.tab = 'home'; ui.offset = 0; render(); window.scrollTo(0, 0);
   const n = sum(res, r => r.n || 0), intT = r2(sum(res, r => r.interest || 0));
-  toast(res.length ? `Imported ${n} transaction${n === 1 ? '' : 's'}${res.length > 1 ? ` from ${res.length} statements` : ''}${intT ? ` · ${money(intT)} interest & fees` : ''}` : 'Nothing imported');
-  if ((ui.billQueue || []).length) setTimeout(nextBillSheet, 500);
+  if (res.length || !pictures.length) toast(res.length ? `Imported ${n} transaction${n === 1 ? '' : 's'}${res.length > 1 ? ` from ${res.length} statements` : ''}${intT ? ` · ${money(intT)} interest & fees` : ''}` : 'Nothing imported');
+  if (pictures.length) setTimeout(() => handleBillFiles(pictures, true), 500);
+  else if ((ui.billQueue || []).length) setTimeout(nextBillSheet, 500);
   else if (res.some(r => r.n) && detectRecurring().length + detectIncome().length + detectTransfers().length) setTimeout(foundSheet, 500);
 }
 
@@ -1587,12 +1686,17 @@ function occurrences(item, from, to) {
     else { d = new Date(s.getFullYear(), s.getMonth() + k * f.months, 1); d.setDate(Math.min(s.getDate(), new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); }
     const x = iso(d);
     if (x > to) break;
-    if (x >= from) out.push(x);
+    if (x >= from && !(monthsOnly(item) && !item.months.includes(d.getMonth() + 1))) out.push(x);
   }
   return out;
 }
 const nextDue = item => occurrences(item, todayISO(), addDaysISO(todayISO(), 800))[0] || null;
-const perMonth = item => (Number(item.amount) || 0) * (FREQ[item.freq] || FREQ.monthly).perMonth;
+const monthsOnly = item => item.freq === 'monthly' && Array.isArray(item.months) && item.months.length > 0 && item.months.length < 12;
+const perMonth = item => (Number(item.amount) || 0) * (monthsOnly(item) ? item.months.length / 12 : (FREQ[item.freq] || FREQ.monthly).perMonth);
+const MON_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const payMonthsText = ms => `${ms.length} payments a year, ${MON_SHORT[ms[0] - 1]}–${MON_SHORT[ms[ms.length - 1] - 1]}`;
+const monthsBox = (ms, on = true) => ms && ms.length && ms.length < 12 ? `<label class="check"><input type="checkbox" id="bMonths" data-months="${ms.join(',')}" ${on ? 'checked' : ''}><span>Only ${payMonthsText(ms)} (nothing to pay in the other months)</span></label>` : '';
+const monthsFromBox = () => { const el = $('#bMonths'); return el && el.checked && $('#bFreq').value === 'monthly' ? el.dataset.months.split(',').map(Number) : undefined; };
 const dueText = d => { const n = daysBetween(todayISO(), d); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 0 ? `${-n} day${n < -1 ? 's' : ''} ago` : `in ${n} days`; };
 
 const acct = id => state.accounts.find(a => a.id === id);
@@ -2021,7 +2125,7 @@ function viewBills() {
     out += `<div class="card"><div class="row between"><div><div class="muted small">Bills cost you about</div><div class="hero-num num">${money(pm, true)}</div><div class="muted small">a month · ${money(pm * 12, true)} a year</div></div>
       <div class="right"><div class="muted small">Due next 30 days</div><div class="big-num num">${money(dueSum, true)}</div></div></div></div>`;
   } else {
-    out += `<div class="card"><h2>Your household bills</h2><p class="small muted" style="margin-top:0">Add each bill once: water, energy, council tax, insurance… The app then shows what's coming up, warns if an account could run low, and reminds you before insurance renews. Upload a bill PDF below, or tap one to type it in:</p>
+    out += `<div class="card"><h2>Your household bills</h2><p class="small muted" style="margin-top:0">Add each bill once: water, energy, council tax, insurance… The app then shows what's coming up, warns if an account could run low, and reminds you before insurance renews. Upload a bill below (a PDF, or a photo of a paper bill), or tap one to type it in:</p>
       <div class="chips" style="max-height:none">${BILL_PRESETS.map((p, i) => `<button type="button" class="chip" data-act="bill-form" data-preset="${i}">${p[1]} ${esc(p[0])}</button>`).join('')}</div>
       <p class="tiny muted" style="margin:0">Tip: add a bank statement and the app will spot your regular payments for you.</p></div>`;
   }
@@ -2036,11 +2140,11 @@ function viewBills() {
     for (const b of bills) (groups[b.accountId || ''] = groups[b.accountId || ''] || []).push(b);
     out += Object.entries(groups).map(([accId, list]) => `<div class="card"><div class="card-head"><h2>${accId ? esc(accountName(accId)) : 'No account set'}</h2><span class="muted small">${money(sum(list, perMonth), true)}/mo</span></div><ul class="list">${list.sort((a, b) => perMonth(b) - perMonth(a)).map(b => {
       const nd = nextDue(b);
-      return `<li data-act="bill-form" data-id="${b.id}"><span class="emoji">${esc(b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(b.name)}</div><div class="muted tiny">${b.toAccount ? `→ ${esc(accountName(b.toAccount))} · ` : ''}${FREQ[b.freq].label}${nd ? ` · next ${fmtDay(nd)}` : ''}${b.renewal ? ` · ${b.emoji === '⚡' ? 'fixed until' : 'renews'} ${fmtDay(b.renewal)}` : ''}${b.info && b.info.owed && b.info.balance ? ` · <span class="bad">${money(b.info.balance, true)} owed</span>` : ''}</div></div><div class="right"><div class="num">${money(b.amount)}</div>${b.freq !== 'monthly' ? `<div class="muted tiny">${money(perMonth(b))}/mo</div>` : ''}</div></li>`;
+      return `<li data-act="bill-form" data-id="${b.id}"><span class="emoji">${esc(b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(b.name)}</div><div class="muted tiny">${b.toAccount ? `→ ${esc(accountName(b.toAccount))} · ` : ''}${monthsOnly(b) ? payMonthsText(b.months) : FREQ[b.freq].label}${nd ? ` · next ${fmtDay(nd)}` : ''}${b.renewal ? ` · ${b.emoji === '⚡' ? 'fixed until' : 'renews'} ${fmtDay(b.renewal)}` : ''}${b.info && b.info.owed && b.info.balance ? ` · <span class="bad">${money(b.info.balance, true)} owed</span>` : ''}</div></div><div class="right"><div class="num">${money(b.amount)}</div>${b.freq !== 'monthly' || monthsOnly(b) ? `<div class="muted tiny">${money(perMonth(b))}/mo avg</div>` : ''}</div></li>`;
     }).join('')}</ul></div>`).join('');
   }
-  out += `<div class="btn-row"><label class="btn" for="billFile">📄 Upload a bill (PDF)</label><button class="btn" data-act="bill-form">＋ Add by hand</button></div>
-    <input type="file" id="billFile" accept=".pdf,application/pdf" multiple hidden>`;
+  out += `<div class="btn-row"><label class="btn" for="billFile">📄 Upload a bill (PDF or photo)</label><button class="btn" data-act="bill-form">＋ Add by hand</button></div>
+    <input type="file" id="billFile" accept=".pdf,application/pdf,image/*" multiple hidden>`;
   return out;
 }
 function billForm(id, preset, sug) {
@@ -2052,6 +2156,7 @@ function billForm(id, preset, sug) {
     ${!id && preset == null && !sug ? `<div class="chips" style="max-height:130px">${BILL_PRESETS.map((p, i) => `<button type="button" class="chip" data-act="bill-preset" data-i="${i}">${p[1]} ${esc(p[0])}</button>`).join('')}</div>` : ''}
     <div class="field-row" style="grid-template-columns:70px 1fr"><label class="field"><span>Emoji</span><input type="text" id="bEmoji" value="${esc(b.emoji || '🧾')}" maxlength="4" style="text-align:center"></label><label class="field"><span>Name</span><input type="text" id="bName" value="${esc(b.name)}" placeholder="e.g. Water"></label></div>
     <div class="field-row"><label class="field"><span>Amount (£)</span><input type="text" inputmode="decimal" id="bAmt" value="${b.amount ? Number(b.amount).toFixed(2) : ''}"></label><label class="field"><span>How often</span><select id="bFreq">${freqOptions(b.freq)}</select></label></div>
+    ${monthsBox(b.months, monthsOnly(b))}
     <div class="field-row"><label class="field"><span>Next due date</span><input type="date" id="bStart" value="${b.start ? (nextDue(b) || b.start) : ''}"></label><label class="field"><span>Paid from</span><select id="bAcc">${accountOptions(b.accountId, { cards: true, none: '— not set —' })}</select></label></div>
     <div class="field-row"><label class="field"><span>Category</span><select id="bCat">${state.categories.filter(c => c.kind === 'spend').map(c => `<option value="${c.id}" ${c.id === b.catId ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}</select></label>
     <label class="field"><span>Renewal / contract end ${yearly ? '' : '(optional)'}</span><input type="date" id="bRenew" value="${b.renewal || ''}"></label></div>
@@ -2066,7 +2171,7 @@ function saveBill(id) {
   if (!name) return toast('Give it a name');
   if (!(amount > 0)) return toast('Enter the amount');
   if (!start) return toast('Enter the next due date');
-  const fields = { name, emoji: $('#bEmoji').value.trim() || '🧾', amount, freq: $('#bFreq').value, start, accountId: $('#bAcc').value, catId: $('#bCat').value, renewal: $('#bRenew').value, match: $('#bMatch').value.trim().toUpperCase() };
+  const fields = { name, emoji: $('#bEmoji').value.trim() || '🧾', amount, freq: $('#bFreq').value, start, accountId: $('#bAcc').value, catId: $('#bCat').value, renewal: $('#bRenew').value, match: $('#bMatch').value.trim().toUpperCase(), months: monthsFromBox() };
   const b = id && state.bills.find(x => x.id === id);
   if (b) Object.assign(b, fields); else state.bills.push({ id: uid(), ...fields });
   save(); closeSheet(); render(); toast('Saved');
