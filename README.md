@@ -18,8 +18,12 @@ A small app that installs on an Android phone from Chrome. No app store, no acco
 - **Budget** (⚙ menu): a monthly limit per category, and the month can start on payday. It shows income minus budgets, debt payments and savings moves.
 - **Debts**: balance, APR, minimum payment and 0% promo periods. It shows your debt-free date, the interest still to pay, highest-interest-first or smallest-balance-first plans, and what paying a bit more would save.
   Log monthly statements to track the interest each debt costs.
-- **Import statements**: CSV exports from Monzo, Starling, Barclays, Lloyds/Halifax, NatWest, HSBC, Santander, Nationwide, Amex, Barclaycard and others.
-  It sorts transactions into categories, skips duplicates and things you already added by hand, flags interest and fees, and learns from your corrections.
+- **Import statements**: pick one or several **PDF** or **CSV** statements at once (current, joint, savings and credit cards).
+  It reads the bank, account number or card ending and works out which account each one belongs to. The first time, you confirm or pick the account (or create it); after that it's recognised automatically.
+  It sorts transactions into categories, skips duplicates and things you already added by hand, flags interest and fees, sets the closing balance, logs card statements (balance, interest, minimum), and learns from your corrections.
+  PDFs are read on the phone itself, nothing is uploaded. Scanned (photo) statements can't be read; use the CSV download for those. Every bank lays its PDFs out differently, so if one reads wrongly, use CSV for that bank.
+- **Passcode lock** (⚙ → Privacy lock): a 4–8 digit passcode. Your data is then stored encrypted and backups are encrypted too. It locks itself after a few minutes in the background.
+  **If you forget the passcode the data can't be recovered** (not even by me), so keep a backup and remember the code.
 - **Backup / restore** to a JSON file (keep a copy in Google Drive).
 
 ### Joint account tip
@@ -32,7 +36,7 @@ To share with a partner, send them a backup file and they restore it on their ph
 2. Click **+ → New repository**. Name it `Financetracker`, choose **Public**, tick **Add a README file**, then click **Create repository**.
    (Pages is free for public repos. Only the app code is public; your numbers never leave your phone.)
 3. On the new repo page click **uploading an existing file**. Drag in **everything inside this folder**:
-   all 9 files. Click **Commit changes**.
+   all the files. Click **Commit changes**.
 4. Go to **Settings → Pages**. Under "Branch" choose `main` and `/ (root)`, then **Save**.
 5. Wait a minute or two. Your app is at `https://YOUR-USERNAME.github.io/Financetracker/` (the capital F matters).
 
@@ -45,7 +49,7 @@ To share with a partner, send them a backup file and they restore it on their ph
 ## Important: backups
 
 Your data is stored inside Chrome on your phone. Uninstalling the app, clearing Chrome's site data or changing phones will lose it.
-Use **More → Save backup** every few weeks and keep the file in Google Drive. **Restore backup** loads it on a new phone.
+Use **⚙ → Save backup** every few weeks and keep the file in Google Drive. **Restore backup** loads it on a new phone.
 
 ## Updating the app later
 

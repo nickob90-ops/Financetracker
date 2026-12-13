@@ -103,11 +103,14 @@ function migrate(s) {
   return s;
 }
 function load() {
+  if (localStorage.getItem('ledger.enc')) return defaultState(); // locked: real data loads after the passcode
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && s.version) return migrate(s); } catch (e) { /* fall through */ }
   return defaultState();
 }
 let state = load();
 function save() {
+  if (cryptoKey) return writeEncrypted();
+  if (localStorage.getItem(ENC)) return; // locked: never write plain text over encrypted data
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch (e) { toast('Could not save — storage is full. Export a backup.'); }
 }
@@ -322,7 +325,7 @@ function viewHome() {
 
   if (!state.txns.length && !state.debts.length && !budget && !state.bills.length) {
     out += `<div class="card"><h2>Welcome 👋</h2><p class="muted small" style="margin-top:0">A few steps to get going. Everything you enter stays on this phone.</p>
-      <div class="btn-row" style="flex-direction:column"><button class="btn" data-act="tab" data-tab="money">1 · Add your accounts & income</button><button class="btn" data-act="tab" data-tab="bills">2 · Add your bills</button><button class="btn" data-act="tab" data-tab="debts">3 · Add your debts</button><button class="btn" data-act="tab" data-tab="budget">4 · Set a spending budget</button><button class="btn" data-act="go-import">5 · Import bank statements (CSV)</button></div>
+      <div class="btn-row" style="flex-direction:column"><button class="btn" data-act="tab" data-tab="money">1 · Add your accounts & income</button><button class="btn" data-act="tab" data-tab="bills">2 · Add your bills</button><button class="btn" data-act="tab" data-tab="debts">3 · Add your debts</button><button class="btn" data-act="tab" data-tab="budget">4 · Set a spending budget</button><button class="btn" data-act="go-import">5 · Import your statements (PDF or CSV)</button></div>
       <p class="muted small">After that, tap <b>+</b> whenever you spend something.</p></div>`;
   }
   out += homeAlerts();
@@ -490,9 +493,11 @@ function viewBudget() {
 
 function viewMore() {
   return `<div class="card"><h2>Budget</h2><p class="small muted" style="margin-top:0">Monthly spending limits per category, and the day your month starts.</p><button class="btn block" data-act="tab" data-tab="budget">Edit budget</button></div>
-  <div class="card"><h2>Statements</h2><p class="small muted" style="margin-top:0">Import a CSV export from your bank or card. It skips anything already imported and auto-sorts it into categories.</p>
-    <button class="btn primary block" data-act="go-import">Import a statement</button>
+  <div class="card"><h2>Statements</h2><p class="small muted" style="margin-top:0">Import PDF or CSV statements from your banks and cards, several at once. It recognises each account, skips anything already imported and sorts everything into categories.</p>
+    <button class="btn primary block" data-act="go-import">Import statements (PDF or CSV)</button>
     <button class="btn block" style="margin-top:8px" data-act="tab" data-tab="rules">Category rules (${state.rules.length})</button></div>
+  <div class="card"><h2>Privacy lock</h2><p class="small muted" style="margin-top:0">${cryptoKey ? '🔒 On. Your data is encrypted and needs your passcode to open.' : 'Off. Anyone who can open your phone can open the app.'}</p>
+    <button class="btn block ${cryptoKey ? '' : 'primary'}" data-act="security">${cryptoKey ? 'Passcode settings' : 'Set a passcode'}</button></div>
   <div class="card"><h2>Backup</h2><p class="small muted" style="margin-top:0">Your data lives only on this phone. If you clear Chrome's data or lose the phone, it's gone — so save a backup now and then (e.g. to Google Drive).</p>
     <div class="btn-row"><button class="btn" data-act="export">Save backup</button><button class="btn" data-act="restore">Restore backup</button></div>
     <p class="tiny muted">${state.settings.lastBackup ? 'Last backup: ' + fmtDay(state.settings.lastBackup) : 'No backup yet.'} · ${state.txns.length} transactions, ${state.accounts.length} accounts, ${state.bills.length} bills, ${state.debts.length} debts</p>
@@ -726,17 +731,178 @@ function guessMapping(header, rows) {
   if (desc < 0) desc = header.findIndex((_, j) => !used.has(j) && rows.slice(0, 5).some(r => r[j] && parseAmount(r[j]) === null && !parseDate(r[j])));
   return { date, desc, amount, debit, credit, balance };
 }
+/* ---------- PDF statements (read on the phone with pdf.js) ---------- */
+let pdfjsLib = null;
+async function loadPdfJs() {
+  if (!pdfjsLib) { pdfjsLib = await import('./pdf.min.mjs'); pdfjsLib.GlobalWorkerOptions.workerSrc = './pdf.worker.min.mjs'; }
+  return pdfjsLib;
+}
+const MONEY_RE = /^[-−]?\s?£?\s?[-−]?\d{1,3}(?:,?\d{3})*\.\d{2}\s?(?:CR|DR|C|D|-)?$/i;
+const MON3 = { JAN: 1, FEB: 2, MAR: 3, APR: 4, MAY: 5, JUN: 6, JUL: 7, AUG: 8, SEP: 9, SEPT: 9, OCT: 10, NOV: 11, DEC: 12 };
+function moneyVal(s) {
+  const t = String(s).replace(/−/g, '-');
+  const neg = /^\s*-|-\s*$|\(.*\)/.test(t) || /DR?$/i.test(t.trim());
+  const cr = /CR?$/i.test(t.trim()) && !/DR?$/i.test(t.trim());
+  const v = parseFloat(t.replace(/[^0-9.]/g, ''));
+  return { v, neg, cr };
+}
+async function pdfLines(file) {
+  const lib = await loadPdfJs();
+  const doc = await lib.getDocument({ data: new Uint8Array(await file.arrayBuffer()), isEvalSupported: false }).promise;
+  const pages = [];
+  for (let p = 1; p <= doc.numPages; p++) {
+    const tc = await (await doc.getPage(p)).getTextContent();
+    const items = tc.items.filter(i => i.str && i.str.trim()).map(i => ({ s: i.str.replace(/\s+/g, ' ').trim(), x: i.transform[4], y: i.transform[5], w: i.width, h: Math.abs(i.transform[3]) || 8 }));
+    items.sort((a, b) => b.y - a.y || a.x - b.x);
+    const rows = [];
+    for (const it of items) {
+      const r = rows[rows.length - 1];
+      if (r && Math.abs(r.y - it.y) <= Math.max(2, it.h * 0.4)) r.items.push(it); else rows.push({ y: it.y, items: [it] });
+    }
+    for (const r of rows) {
+      r.items.sort((a, b) => a.x - b.x);
+      // merge pieces that touch into cells ("£" + "12.50", split words)
+      const cells = [];
+      for (const it of r.items) {
+        const c = cells[cells.length - 1];
+        const gap = c ? it.x - (c.x + c.w) : 99;
+        if (c && gap < Math.max(2.5, it.h * 0.45)) { c.s += (gap > it.h * 0.15 ? ' ' : '') + it.s; c.w = it.x + it.w - c.x; }
+        else cells.push({ ...it });
+      }
+      r.cells = cells; r.text = cells.map(c => c.s).join(' ');
+    }
+    pages.push(rows);
+  }
+  return pages;
+}
+function matchDatePrefix(text) {
+  const t = text.trim(); let m;
+  if ((m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?=\s|$)\s*(.*)$/))) return { d: +m[1], mo: +m[2], y: +m[3], rest: m[4] };
+  if ((m = t.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]?([A-Za-z]{3,9})\.?(?:[\s-](\d{4}|\d{2}))?(?=\s|$)\s*(.*)$/))) {
+    const w = m[2].toUpperCase(), mo = MON3[w.slice(0, 3)];
+    if (mo && (w.length === 3 || w === 'SEPT' || MONTHS_LONG.some(n => n.toUpperCase() === w))) return { d: +m[1], mo, y: m[3] ? +m[3] : null, rest: m[4] };
+  }
+  if ((m = t.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?(?=\s|$)\s*(.*)$/)) && MON3[m[1].toUpperCase()]) return { d: +m[2], mo: MON3[m[1].toUpperCase()], y: m[3] ? +m[3] : null, rest: m[4] };
+  return null;
+}
+const COLS = {
+  out: /paid out|money out|withdrawn|withdrawals?|debits?|payments? out|^out\b|spent/i,
+  in: /paid in|money in|deposits?|credits?|receipts|^in\b|received/i,
+  bal: /balance/i,
+  amt: /^amount|amount\s?\(|^value|^£$|transaction amount/i,
+};
+const BANKS = ['Barclaycard', 'Barclays', 'Lloyds', 'Halifax', 'Bank of Scotland', 'NatWest', 'Royal Bank of Scotland', 'Ulster Bank', 'HSBC', 'first direct', 'Santander', 'Nationwide', 'Monzo', 'Starling', 'TSB', 'Metro Bank', 'Co-operative Bank', 'Virgin Money', 'Chase', 'Revolut', 'American Express', 'Capital One', 'Vanquis', 'Aqua', 'MBNA', 'Tesco Bank', 'Sainsbury', 'NewDay', 'Zopa', 'Marbles', 'Fluid', 'Jaja', 'Danske', 'Yorkshire Building Society', 'Coventry Building Society', 'Skipton', 'Chase', 'Kroo', 'Atom', 'Trading 212', 'Vanguard', 'Hargreaves Lansdown'];
+async function parsePdfStatement(file) {
+  const pages = await pdfLines(file);
+  const lines = pages.flat();
+  const full = lines.map(r => r.text).join('\n');
+  const money = re => { const m = full.match(re); return m ? r2(parseFloat(m[1].replace(/,/g, ''))) : null; };
+  const meta = {};
+  const p0 = pages[0] || [];
+  const hdr = p0.findIndex(r => /\bdate\b/i.test(r.text) && /balance|amount|money|paid|debit|credit/i.test(r.text));
+  const top = p0.slice(0, hdr > 0 ? Math.min(hdr, 30) : 18).map(r => r.text).join('\n');
+  const findBank = txt => BANKS.map(b => ({ b, i: txt.search(new RegExp(b.replace(/ /g, '\\s*'), 'i')) })).filter(x => x.i >= 0).sort((a, b) => a.i - b.i)[0];
+  meta.bank = (findBank(top) || findBank(full) || {}).b || '';
+  const sc = full.match(/sort\s*code[:\s]*(\d{2}[-\s]?\d{2}[-\s]?\d{2})/i) || full.match(/\b(\d{2}-\d{2}-\d{2})\b/);
+  meta.sortCode = sc ? sc[1].replace(/\D/g, '') : '';
+  const an = full.match(/account\s*(?:number|no\.?)[:\s]*(\d{8})\b/i) || (meta.sortCode ? full.match(/\d{2}[-\s]?\d{2}[-\s]?\d{2}\D{1,20}(\d{8})\b/) : null);
+  meta.accNo = an ? an[1] : '';
+  const cd = full.match(/(?:[\dX*•]{4}[\s-]?){3}(\d{4})\b/) || full.match(/card[^\n]{0,30}?(?:ending|ends)\s*(?:in\s*)?[:\s]*(\d{4})\b/i) || full.match(/(?:\*{3,}|X{4}|•{3,})\s?(\d{4})\b/);
+  meta.card = cd ? cd[1] : '';
+  const isCard = /credit limit|minimum (payment|amount)|available credit|card number|credit card|statement balance/i.test(full);
+  meta.kind = isCard ? 'card' : /\bISA\b|savings|saver/i.test(full) ? 'savings' : 'current';
+  meta.joint = /joint/i.test(top) || /\b(MR|MRS|MS|MISS|DR|MX)\b\.?\s+[A-Z][A-Za-z .'-]{1,40}\s(?:&|AND)\s+(MR|MRS|MS|MISS|DR|MX)\b/i.test(top);
+  if (isCard) {
+    meta.newBalance = money(/(?:new|statement|closing)\s+balance[^\d\n%]{0,25}(-?[\d,]+\.\d{2})(?!\s*%)/i);
+    meta.interest = money(/interest(?:\s+charged)?(?:\s+this\s+(?:month|statement))?[^\d\n%]{0,25}([\d,]+\.\d{2})(?!\s*%)/i);
+    meta.minPayment = money(/minimum\s+(?:payment|amount)(?:\s+due)?[^\d\n%]{0,25}([\d,]+\.\d{2})/i);
+    const apr = full.match(/(\d{1,2}\.\d{1,2})\s?%\s*(?:p\.?a\.?\s*)?(?:\(?variable\)?\s*)?(?:APR|purchase)/i) || full.match(/purchases?[^\n%]{0,40}?(\d{1,2}\.\d{1,2})\s?%/i);
+    meta.apr = apr ? parseFloat(apr[1]) : null;
+  }
+  meta.closing = money(/(?:closing|end|ending)\s+balance[^\d\n%-]{0,25}(-?[\d,]+\.\d{2})/i) ?? money(/balance\s+carried\s+forward[^\d\n-]{0,25}(-?[\d,]+\.\d{2})/i);
+  const per = full.match(/(\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?\s+20\d{2})\s*(?:to|-|–|until|and)\s*(\d{1,2}(?:st|nd|rd|th)?\s+[A-Za-z]{3,9}\.?\s+20\d{2})/i)
+    || full.match(/(\d{1,2}\/\d{1,2}\/20\d{2})\s*(?:to|-|–)\s*(\d{1,2}\/\d{1,2}\/20\d{2})/i);
+  const toISO = s => { const m = matchDatePrefix(s.replace(/(st|nd|rd|th)\b/, '')); if (!m || !m.y) return null; return iso(new Date(m.y < 100 ? 2000 + m.y : m.y, m.mo - 1, m.d)); };
+  meta.periodEnd = per ? toISO(per[2]) : null;
+  const sd = full.match(/statement\s+date[:\s]*(\d{1,2}\s+[A-Za-z]{3,9}\s+20\d{2}|\d{1,2}\/\d{1,2}\/20\d{2})/i);
+  meta.statementDate = sd ? toISO(sd[1]) : meta.periodEnd;
+  const years = [...full.matchAll(/\b(20\d{2})\b/g)].map(m => +m[1]).filter(y => y <= new Date().getFullYear() + 1);
+  const refEnd = meta.periodEnd || meta.statementDate || (years.length ? `${Math.max(...years)}-12-31` : todayISO());
+  const fixYear = (d, mo, y) => {
+    if (y) return iso(new Date(y < 100 ? 2000 + y : y, mo - 1, d));
+    const ry = +refEnd.slice(0, 4);
+    let x = iso(new Date(ry, mo - 1, d));
+    if (x > addDaysISO(refEnd, 10)) x = iso(new Date(ry - 1, mo - 1, d));
+    return x;
+  };
+
+  // walk the lines, page by page, inside transaction tables
+  const out = [];
+  let cols = null, curDate = null, prevBal = null, pending = null, last = null, lastIdx = -9, sawHeader = false;
+  for (const rows of pages) {
+    pending = null; last = null;
+    rows.forEach((r, idx) => {
+      const T = r.text;
+      if (/\bdate\b/i.test(T) && r.cells.some(c => COLS.bal.test(c.s) || COLS.out.test(c.s) || COLS.amt.test(c.s) || COLS.in.test(c.s)) && r.cells.length >= 3) {
+        cols = {};
+        for (const c of r.cells) for (const k of ['out', 'in', 'bal', 'amt']) if (!cols[k] && COLS[k].test(c.s)) cols[k] = { l: c.x, r: c.x + c.w };
+        sawHeader = true; return;
+      }
+      const moneyCells = r.cells.filter(c => MONEY_RE.test(c.s.trim()));
+      const left = r.cells.filter(c => !moneyCells.includes(c)).map(c => c.s).join(' ');
+      if (/brought forward|opening balance|start(?:ing)? balance|previous (?:statement )?balance|balance from previous/i.test(T)) { if (moneyCells.length) { const m = moneyVal(moneyCells[moneyCells.length - 1].s); prevBal = m.neg ? -m.v : m.v; } return; }
+      if (/carried forward|closing balance|end(?:ing)? balance|\btotals?\b|total (?:paid|money|payments|credits|debits)|new balance|minimum payment|credit limit|available/i.test(T)) return;
+      const dm = matchDatePrefix(left);
+      if (dm) curDate = fixYear(dm.d, dm.mo, dm.y);
+      const desc = (dm ? dm.rest : left).replace(/\s+/g, ' ').trim();
+      if (!moneyCells.length) {
+        if (sawHeader && !cols) return; // outside a table on this page
+        if (dm && desc) pending = desc;
+        else if (last && idx - lastIdx === 1 && desc && desc.length < 60 && !/page \d|continued|statement|sort code|account/i.test(desc)) last.desc = (last.desc + ' ' + desc).trim();
+        else if (curDate && desc && desc.length < 60 && (cols || !sawHeader) && !/page \d|continued|statement|sort code|account/i.test(desc)) pending = desc;
+        return;
+      }
+      if (!curDate || (sawHeader && !cols)) return;
+      // classify money cells by column
+      let outAmt = null, inAmt = null, amt = null, bal = null;
+      for (const c of moneyCells) {
+        const m = moneyVal(c.s), right = c.x + c.w;
+        let k = null;
+        if (cols) { let best = 1e9; for (const [kk, col] of Object.entries(cols)) { const d = Math.min(Math.abs(right - col.r), Math.abs((c.x + right) / 2 - (col.l + col.r) / 2)); if (d < best) { best = d; k = kk; } } if (best > 80) k = null; }
+        if (!k) k = moneyCells.length >= 2 && c === moneyCells[moneyCells.length - 1] ? 'bal' : 'amt';
+        const signed = m.neg ? -m.v : m.v;
+        if (k === 'out') outAmt = m.v; else if (k === 'in') inAmt = m.v; else if (k === 'bal') bal = signed; else amt = m;
+      }
+      let value = null; // positive = money out
+      if (outAmt != null || inAmt != null) value = (outAmt || 0) - (inAmt || 0);
+      else if (amt) {
+        if (bal != null && prevBal != null && Math.abs(Math.abs(bal - prevBal) - amt.v) < 0.015) value = r2(prevBal - bal) * (isCard ? -1 : 1);
+        else if (amt.cr) value = -amt.v;
+        else if (amt.neg) value = isCard ? -amt.v : amt.v;
+        else if (isCard) value = amt.v;
+        else value = /\b(BGC|CREDIT|SALARY|WAGES|REFUND|FROM|FPI|TRANSFER IN|PAYMENT RECEIVED|DEPOSIT|INTEREST PAID|HMRC|DWP)\b/i.test(desc || pending || '') ? -amt.v : amt.v;
+      } else if (bal != null && prevBal != null) value = r2(prevBal - bal) * (isCard ? -1 : 1);
+      if (bal != null) prevBal = bal;
+      if (value == null || !r2(value)) { pending = null; return; }
+      const clean = (desc || pending || '').replace(/\s+(DD|DEB|FPI|FPO|BGC|SO|CPT|BP|TFR|CHQ|POS|ATM|DEP|BACS|COR|D\/D|S\/O|VIS|DR|CR|PAY)$/i, '').trim();
+      last = { date: curDate, desc: clean || 'Transaction', amount: r2(value), balance: bal };
+      out.push(last); lastIdx = idx; pending = null;
+    });
+  }
+  if (meta.closing == null) { const wb = out.filter(t => t.balance != null); if (wb.length) meta.closing = wb[wb.length - 1].balance; }
+  meta.lastDate = out.reduce((m, t) => t.date > m ? t.date : m, '');
+  const fp = meta.card ? `card:${meta.card}` : meta.accNo ? `acc:${meta.sortCode}${meta.accNo.slice(-4)}` : '';
+  return { rows: out, meta, fp };
+}
+
 async function readFileText(file) {
   const buf = await file.arrayBuffer();
   try { return new TextDecoder('utf-8', { fatal: true }).decode(buf).replace(/^﻿/, ''); }
   catch (e) { return new TextDecoder('windows-1252').decode(buf); }
 }
-async function handleImportFile(file) {
-  if (/\.pdf$/i.test(file.name)) { toast('PDFs can’t be read yet — download the CSV version from your bank'); return; }
-  const text = await readFileText(file);
+function parseCsvFile(text) {
   const rows = parseCSV(text);
-  if (rows.length < 2) { toast('That file looks empty'); return; }
-  // Find the header row: the first row with a "date" column followed by a row that has a real date
+  if (rows.length < 2) return null;
   let hi = -1;
   for (let i = 0; i < Math.min(25, rows.length - 1); i++) {
     const di = rows[i].findIndex(c => /date/i.test(c));
@@ -746,54 +912,144 @@ async function handleImportFile(file) {
   if (hi >= 0) { header = rows[hi]; data = rows.slice(hi + 1); }
   else { const n = Math.max(...rows.map(r => r.length)); header = Array.from({ length: n }, (_, i) => `Column ${i + 1}`); data = rows.filter(r => r.some(c => parseDate(c))); }
   data = data.filter(r => r.length > 1);
-  const map = guessMapping(header, data);
-  ui.imp = { ...ui.imp, step: 'map', fileName: file.name, header, data, map, outPositive: isDebtId(ui.imp.account) };
-  render();
+  return { header, data, map: guessMapping(header, data) };
 }
-function importRows() {
-  const { data, map, outPositive, account } = ui.imp;
-  const isCard = isDebtId(account);
-  const existing = new Set(state.txns.map(t => t.key).filter(Boolean));
-  const manual = state.txns.filter(t => t.source === 'manual' && (t.account === account || t.toAccount === account));
-  const usedManual = new Set();
-  const seen = {};
-  const out = [];
+async function handleImportFiles(files) {
+  ui.imp = { step: 'loading', queue: [...files], total: files.length, results: [] };
+  render();
+  nextImportFile();
+}
+async function nextImportFile() {
+  const imp = ui.imp; if (!imp) return;
+  const file = imp.queue.shift();
+  if (!file) return finishImports();
+  Object.assign(imp, { n: imp.total - imp.queue.length, step: 'loading', fileName: file.name, src: null, header: null, data: null, map: null, pdf: null, rows: null, account: null, detected: false });
+  render();
+  try {
+    if (/\.pdf$/i.test(file.name) || file.type === 'application/pdf') {
+      const res = await parsePdfStatement(file);
+      if (!res.rows.length) { imp.results.push({ name: file.name, n: 0, failed: true }); toast(`Couldn’t find any transactions in ${file.name}`); return nextImportFile(); }
+      imp.src = 'pdf'; imp.pdf = res;
+    } else {
+      const res = parseCsvFile(await readFileText(file));
+      if (!res) { imp.results.push({ name: file.name, n: 0, failed: true }); toast(`${file.name} looks empty`); return nextImportFile(); }
+      Object.assign(imp, { src: 'csv' }, res);
+    }
+  } catch (e) {
+    imp.results.push({ name: file.name, n: 0, failed: true }); toast(`Couldn’t read ${file.name}`); return nextImportFile();
+  }
+  const fp = imp.pdf && imp.pdf.fp;
+  const known = fp && [...state.accounts, ...state.debts].find(x => (x.ids || []).includes(fp));
+  if (known) useImportAccount(known.id, true);
+  else { imp.step = 'assign'; imp.guess = guessAccount(imp.pdf ? imp.pdf.meta : null); }
+  render(); window.scrollTo(0, 0);
+}
+function useImportAccount(id, detected) {
+  const imp = ui.imp;
+  imp.account = id; imp.detected = !!detected; imp.outPositive = isDebtId(id);
+  imp.step = imp.src === 'pdf' ? 'review' : 'map';
+  if (imp.step === 'review') imp.rows = importRows();
+}
+function guessAccount(meta) {
+  if (!meta) return defaultAccountId();
+  const bankWord = (meta.bank || '').toLowerCase().split(' ')[0];
+  if (meta.kind === 'card') { const d = state.debts.find(d => bankWord && d.name.toLowerCase().includes(bankWord) && !(d.ids || []).length); return d ? d.id : 'new-card'; }
+  const free = a => !(a.ids || []).length;
+  if (meta.joint) { const a = state.accounts.find(a => a.type === 'joint' && free(a)); return a ? a.id : 'new-account'; }
+  if (meta.kind === 'savings') { const a = state.accounts.find(a => a.type === 'savings' && free(a)); return a ? a.id : 'new-account'; }
+  const a = state.accounts.find(a => a.type === 'current' && free(a));
+  return a ? a.id : 'new-account';
+}
+function rawImportRows() {
+  const imp = ui.imp;
+  if (imp.src === 'pdf') return imp.pdf.rows.map(r => ({ date: r.date, amount: r.amount, desc: r.desc }));
+  const { data, map, outPositive } = imp, out = [];
   for (const r of data) {
     const date = parseDate(r[map.date]); if (!date) continue;
     let amt;
     if (map.amount >= 0) { const v = parseAmount(r[map.amount]); if (v === null) continue; amt = outPositive ? v : -v; }
     else { const d = parseAmount(r[map.debit]) || 0, c = parseAmount(r[map.credit]) || 0; if (!d && !c) continue; amt = Math.abs(d) - Math.abs(c); }
     amt = r2(amt); if (!amt) continue;
-    const desc = (map.desc >= 0 ? r[map.desc] : '') || r.filter((c, j) => j !== map.date && j !== map.amount && j !== map.debit && j !== map.credit && c).join(' ');
+    const desc = (map.desc >= 0 ? r[map.desc] : '') || r.filter((c, j) => j !== map.date && j !== map.amount && j !== map.debit && j !== map.credit && j !== map.balance && c).join(' ');
+    out.push({ date, amount: amt, desc });
+  }
+  return out;
+}
+function importRows() {
+  const { account } = ui.imp;
+  const isCard = isDebtId(account);
+  const existing = new Set(state.txns.map(t => t.key).filter(Boolean));
+  const manual = state.txns.filter(t => t.source === 'manual' && (t.account === account || t.toAccount === account));
+  const usedManual = new Set();
+  const imported = {};
+  for (const t of state.txns) if (t.source === 'import' && t.account === account) { const k = `${t.date}|${t.amount.toFixed(2)}`; imported[k] = (imported[k] || 0) + 1; }
+  const seen = {}, out = [];
+  for (const { date, amount: amt, desc } of rawImportRows()) {
     const base = `${account}|${date}|${amt.toFixed(2)}|${desc.toUpperCase().replace(/\s+/g, ' ').slice(0, 40)}`;
     seen[base] = (seen[base] || 0) + 1;
     const key = `${base}#${seen[base]}`;
+    const da = `${date}|${amt.toFixed(2)}`;
     const dup = existing.has(key);
-    const m = dup ? null : manual.find(t => !usedManual.has(t.id) && Math.abs(flowFor(t, account) + amt) < 0.005 && Math.abs(daysBetween(t.date, date)) <= 4);
+    let likely = false;
+    if (imported[da] > 0) { imported[da]--; likely = !dup; }
+    const m = dup || likely ? null : manual.find(t => !usedManual.has(t.id) && Math.abs(flowFor(t, account) + amt) < 0.005 && Math.abs(daysBetween(t.date, date)) <= 4);
     if (m) usedManual.add(m.id);
-    out.push({ key, date, amount: amt, desc, catId: categorise(desc, amt < 0, isCard), include: !dup && !m, dup, manual: !!m });
+    out.push({ key, date, amount: amt, desc, catId: categorise(desc, amt < 0, isCard), include: !dup && !m && !likely, dup, likely, manual: !!m });
   }
   return out.sort((a, b) => b.date.localeCompare(a.date));
 }
+function describeMeta(meta) {
+  const bits = [];
+  if (meta.bank) bits.push(esc(meta.bank));
+  if (meta.card) bits.push(`card ending ${meta.card}`);
+  else if (meta.accNo) bits.push(`account ending ${meta.accNo.slice(-4)}`);
+  bits.push(meta.kind === 'card' ? 'credit card' : meta.joint ? 'looks like a joint account' : meta.kind === 'savings' ? 'savings' : 'current account');
+  return bits.join(' · ');
+}
 function viewImport() {
-  const imp = ui.imp || (ui.imp = { step: 'pick', account: defaultAccountId() });
+  const imp = ui.imp || (ui.imp = { step: 'pick' });
+  const fileHead = imp.total > 1 ? `<p class="small muted" style="margin:0 0 8px">File ${imp.n} of ${imp.total}</p>` : '';
   if (imp.step === 'pick') {
-    return `<div class="card"><h2>1 · Which account is this from?</h2>
-      <select data-change="imp-account">${state.accounts.map(a => `<option value="${a.id}" ${imp.account === a.id ? 'selected' : ''}>${ACC_EMOJI[a.type] || '🏦'} ${esc(a.name)}</option>`).join('')}${state.debts.map(d => `<option value="${d.id}" ${imp.account === d.id ? 'selected' : ''}>💳 ${esc(d.name)} (${esc(d.type || 'debt')})</option>`).join('')}</select>
-      <p class="small muted">Import each account separately (yours, the joint account, each card). Picking a credit card means interest on it is logged against that debt, and payments onto the card aren't counted twice. <button class="link" data-act="acc-form">Add an account</button></p></div>
-      <div class="card"><h2>2 · Choose the CSV file</h2>
-      <label class="btn primary block" for="impFile">Choose statement file</label><input type="file" id="impFile" accept=".csv,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain" hidden>
-      <details style="margin-top:12px"><summary class="small muted">Where do I get a CSV?</summary><div class="small muted">
-      <p><b>Monzo</b>: app → account → Statements → Export → CSV.</p><p><b>Starling</b>: Account → Statements → Export as CSV.</p>
-      <p><b>Barclays, Lloyds, Halifax, NatWest, HSBC, Santander, Nationwide</b>: log in on the website (desktop view), open the account → Export / Download transactions → choose CSV (sometimes called “Excel/CSV” or “Microsoft Excel”).</p>
-      <p><b>Credit cards</b> (Barclaycard, Amex, Capital One…): the website's transactions page usually has Download → CSV.</p>
-      <p>Most banking apps only give PDFs. If so, use the bank's website in Chrome with “Desktop site” ticked.</p></div></details></div>
+    return `<div class="card"><h2>Choose your statements</h2>
+      <p class="small muted" style="margin-top:0">PDF or CSV, and as many as you like in one go (your account, the joint account, cards…). They're read on this phone and never uploaded anywhere.</p>
+      <label class="btn primary block" for="impFile">Choose statement files</label><input type="file" id="impFile" accept=".pdf,.csv,application/pdf,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain" multiple hidden>
+      <p class="tiny muted">The first time, it asks which account each statement belongs to. After that it recognises them by the sort code, account number or card number.</p>
+      <details><summary class="small muted">Tips</summary><div class="small muted">
+      <p>PDF statements from your banking app or website work. Scanned paper statements (photos) don't.</p>
+      <p>CSV downloads (from the bank's website) are the most reliable if a PDF doesn't read properly.</p></div></details></div>
       <button class="btn block" data-act="tab" data-tab="more">Cancel</button>`;
+  }
+  if (imp.step === 'loading') return `<div class="card">${fileHead}<h2>Reading ${esc(imp.fileName || 'statement')}…</h2><p class="small muted">This takes a few seconds for long PDFs.</p></div>`;
+  if (imp.step === 'assign') {
+    const meta = imp.pdf ? imp.pdf.meta : null, g = imp.guess;
+    const rows = imp.pdf ? imp.pdf.rows : [];
+    const range = rows.length ? `${fmtDay(rows.reduce((m, r) => r.date < m ? r.date : m, rows[0].date))} – ${fmtDay(rows.reduce((m, r) => r.date > m ? r.date : m, ''))}` : '';
+    const last4 = meta ? (meta.card || (meta.accNo || '').slice(-4)) : '';
+    const newName = meta ? `${meta.bank || (meta.kind === 'card' ? 'Credit card' : 'Bank')}${meta.joint ? ' joint' : ''}${last4 ? ' ·' + last4 : ''}` : '';
+    const newType = meta ? (meta.joint ? 'joint' : meta.kind === 'savings' ? 'savings' : 'current') : 'current';
+    return `<div class="card">${fileHead}<h2>Which account is this?</h2>
+      <p class="small" style="margin-top:0">📄 ${esc(imp.fileName)}</p>
+      ${meta ? `<p class="small muted">${describeMeta(meta)}${rows.length ? ` · ${rows.length} transactions (${range})` : ''}</p>` : ''}
+      <select id="impAcc" data-change="imp-acc-sel">
+        ${state.accounts.map(a => `<option value="${a.id}" ${g === a.id ? 'selected' : ''}>${ACC_EMOJI[a.type] || '🏦'} ${esc(a.name)}</option>`).join('')}
+        ${state.debts.map(d => `<option value="${d.id}" ${g === d.id ? 'selected' : ''}>💳 ${esc(d.name)}</option>`).join('')}
+        <option value="new-account" ${g === 'new-account' ? 'selected' : ''}>➕ New bank account…</option>
+        <option value="new-card" ${g === 'new-card' ? 'selected' : ''}>➕ New credit card…</option>
+      </select>
+      <div id="newAccFields" class="${g === 'new-account' ? '' : 'hidden'}" style="margin-top:12px">
+        <div class="field-row"><label class="field"><span>Name</span><input type="text" id="naName" value="${esc(newName)}"></label>
+        <label class="field"><span>Type</span><select id="naType">${Object.entries(ACC_TYPES).map(([k, l]) => `<option value="${k}" ${k === newType ? 'selected' : ''}>${l}</option>`).join('')}</select></label></div></div>
+      <div id="newCardFields" class="${g === 'new-card' ? '' : 'hidden'}" style="margin-top:12px">
+        <div class="field-row"><label class="field"><span>Name</span><input type="text" id="ncName" value="${esc(newName)}"></label>
+        <label class="field"><span>APR %</span><input type="text" inputmode="decimal" id="ncApr" value="${meta && meta.apr != null ? meta.apr : ''}" placeholder="from statement"></label></div>
+        ${meta && meta.newBalance != null ? `<p class="tiny muted" style="margin-top:-6px">Balance ${money(meta.newBalance)}${meta.minPayment ? `, minimum payment ${money(meta.minPayment)}` : ''} will be taken from the statement.</p>` : ''}</div>
+      ${imp.pdf && imp.pdf.fp ? `<label class="check"><input type="checkbox" id="impRemember" checked><span>Recognise this account automatically next time</span></label>` : ''}
+      <div class="btn-row" style="margin-top:8px"><button class="btn" data-act="imp-skip">Skip file</button><button class="btn primary" data-act="imp-assign">Continue</button></div></div>`;
   }
   if (imp.step === 'map') {
     const opt = (sel) => `<option value="-1">— none —</option>` + imp.header.map((h, i) => `<option value="${i}" ${sel === i ? 'selected' : ''}>${esc(h || `Column ${i + 1}`)}</option>`).join('');
     const rows = importRows();
-    return `<div class="card"><h2>Check the columns</h2><p class="small muted" style="margin-top:0">${esc(imp.fileName)} · ${imp.data.length} rows. I've guessed these — fix any that look wrong.</p>
+    return `<div class="card">${fileHead}<h2>Check the columns</h2><p class="small muted" style="margin-top:0">${esc(imp.fileName)} → ${esc(accountName(imp.account))} · ${imp.data.length} rows. I've guessed these; fix any that look wrong.</p>
       <label class="field"><span>Date</span><select data-change="imp-map" data-k="date">${opt(imp.map.date)}</select></label>
       <label class="field"><span>Description</span><select data-change="imp-map" data-k="desc">${opt(imp.map.desc)}</select></label>
       <label class="field"><span>Amount (one column)</span><select data-change="imp-map" data-k="amount">${opt(imp.map.amount)}</select></label>
@@ -803,61 +1059,101 @@ function viewImport() {
       <h3>Preview</h3>
       ${rows.length ? `<div class="preview"><table class="data"><tr><th>Date</th><th>Description</th><th class="n">Out / In</th></tr>${rows.slice(0, 6).map(r => `<tr><td>${fmtDay(r.date)}</td><td>${esc(r.desc.slice(0, 40))}</td><td class="n ${r.amount < 0 ? 'good' : ''}">${r.amount < 0 ? '+' + money(-r.amount) : money(r.amount)}</td></tr>`).join('')}</table></div>
         <p class="tiny muted">Check that spending shows as a plain amount and money in shows as a green “+”.</p>` : '<p class="bad small">No rows could be read with these columns.</p>'}
-      <div class="btn-row"><button class="btn" data-act="imp-restart">Back</button><button class="btn primary" data-act="imp-review" ${rows.length ? '' : 'disabled'}>Next</button></div></div>`;
+      <div class="btn-row"><button class="btn" data-act="imp-to-assign">Back</button><button class="btn primary" data-act="imp-review" ${rows.length ? '' : 'disabled'}>Next</button></div></div>`;
   }
   if (imp.step === 'review') {
-    const rows = imp.rows, fresh = rows.filter(r => !r.dup), dups = rows.length - fresh.length, man = rows.filter(r => r.manual).length;
+    const rows = imp.rows, fresh = rows.filter(r => !r.dup), dups = rows.length - fresh.length, man = rows.filter(r => r.manual).length, lik = rows.filter(r => r.likely).length;
     const inc = rows.filter(r => r.include);
     const spendT = r2(sum(inc.filter(r => cat(r.catId).kind === 'spend'), r => r.amount));
     const intT = r2(sum(inc.filter(r => r.catId === 'interest'), r => r.amount));
-    const shown = rows.slice(0, 400);
-    return `<div class="card"><h2>Review</h2>
-      <p class="small" style="margin-top:0"><b>${fresh.length}</b> new transaction${fresh.length === 1 ? '' : 's'}${dups ? `, <span class="muted">${dups} already imported (skipped)</span>` : ''}.</p>
+    const shown = rows.slice(0, 400), meta = imp.pdf ? imp.pdf.meta : null, debt = state.debts.find(d => d.id === imp.account), account = acct(imp.account);
+    let summary = '';
+    const stmtDate = meta && (meta.statementDate || meta.lastDate);
+    if (meta && debt && meta.newBalance != null && debt.log.some(l => l.kind === 'statement' && l.date === stmtDate)) summary = `<p class="small muted">✓ This statement is already logged to ${esc(debt.name)}.</p>`;
+    else if (meta && debt && meta.newBalance != null) summary = `<label class="check"><input type="checkbox" id="impLogStmt" checked><span>Log this statement to <b>${esc(debt.name)}</b>: balance ${money(meta.newBalance)}${meta.interest != null ? `, interest ${money(meta.interest)}` : ''}${meta.minPayment ? `, minimum ${money(meta.minPayment)}` : ''}</span></label>`;
+    if (meta && account && meta.closing != null) summary = `<label class="check"><input type="checkbox" id="impSetBal" checked><span>Set <b>${esc(account.name)}</b>'s balance to ${money(meta.closing)} (closing balance on ${fmtDay(meta.periodEnd || meta.lastDate)})</span></label>`;
+    return `<div class="card">${fileHead}<h2>Review</h2>
+      <p class="small" style="margin-top:0">📄 ${esc(imp.fileName)} → <b>${esc(accountName(imp.account))}</b>${imp.detected ? ' <span class="muted">(recognised)</span>' : ''} <button class="link small" data-act="imp-to-assign">Change</button></p>
+      <p class="small"><b>${fresh.length - lik}</b> new transaction${fresh.length - lik === 1 ? '' : 's'}${dups + lik ? `, <span class="muted">${dups + lik} already imported (skipped)</span>` : ''}.</p>
       ${man ? `<p class="small muted">${man} look like things you already added by hand, so they're unticked. Tick them if they're different.</p>` : ''}
       <p class="small muted">Spending: ${money(spendT)} · Interest & fees: <span class="${intT ? 'bad' : ''}">${money(intT)}</span> · In “Other”: ${inc.filter(r => r.catId === 'other').length}</p>
-      <p class="tiny muted">Change a category and similar ones change too — and it'll remember for next time.</p>
-      <button class="btn primary block" data-act="imp-commit" ${inc.length ? '' : 'disabled'}>Import ${inc.length}</button></div>
-      <div class="card">${shown.map((r, i) => `<div class="imp-row ${r.dup ? 'dup' : ''}"><input type="checkbox" data-change="imp-inc" data-i="${i}" ${r.include ? 'checked' : ''} ${r.dup ? 'disabled' : ''} aria-label="Include"><div>
+      ${summary}
+      <p class="tiny muted">Change a category and similar ones change too, and it'll remember for next time.</p>
+      <button class="btn primary block" data-act="imp-commit">Import ${inc.length}</button></div>
+      <div class="card">${shown.map((r, i) => `<div class="imp-row ${r.dup || r.likely ? 'dup' : ''}"><input type="checkbox" data-change="imp-inc" data-i="${i}" ${r.include ? 'checked' : ''} ${r.dup ? 'disabled' : ''} aria-label="Include"><div>
         <div class="row between"><span class="small grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.desc)}</span><b class="num small ${r.amount < 0 ? 'good' : ''}">${r.amount < 0 ? '+' + money(-r.amount) : money(r.amount)}</b></div>
-        <div class="tiny muted">${fmtDay(r.date)}${r.dup ? ' · already imported' : r.manual ? ' · probably added by hand already' : ''}</div>
+        <div class="tiny muted">${fmtDay(r.date)}${r.dup || r.likely ? ' · already imported' : r.manual ? ' · probably added by hand already' : ''}</div>
         <select data-change="imp-cat" data-i="${i}">${catOptions(r.catId)}</select></div></div>`).join('')}
         ${rows.length > shown.length ? `<p class="small muted">…and ${rows.length - shown.length} more (they'll be imported with their auto categories).</p>` : ''}</div>
-      <div class="btn-row"><button class="btn" data-act="imp-back">Back</button><button class="btn primary" data-act="imp-commit" ${inc.length ? '' : 'disabled'}>Import ${inc.length}</button></div>`;
+      <div class="btn-row"><button class="btn" data-act="imp-skip">Skip file</button><button class="btn primary" data-act="imp-commit">Import ${inc.length}</button></div>`;
   }
   return '';
 }
-function commitImport() {
-  const imp = ui.imp, inc = imp.rows.filter(r => r.include && !state.txns.some(t => t.key === r.key));
-  const debt = state.debts.find(d => d.id === imp.account);
-  const now = Date.now();
-  for (const r of inc) {
-    state.txns.push({ id: uid(), date: r.date, amount: r.amount, catId: r.catId, desc: r.desc, note: '', source: 'import', account: imp.account, key: r.key, created: now });
+function assignImportAccount() {
+  const imp = ui.imp, meta = imp.pdf ? imp.pdf.meta : {};
+  let id = $('#impAcc').value;
+  if (id === 'new-account') {
+    const name = $('#naName').value.trim() || 'New account', type = $('#naType').value;
+    const a = { id: 'a' + uid(), name, type, low: ['current', 'joint'].includes(type) ? 100 : 0, weekly: 0 };
+    state.accounts.push(a); id = a.id;
+  } else if (id === 'new-card') {
+    const name = $('#ncName').value.trim() || 'Credit card', apr = parseMoney($('#ncApr').value);
+    const bal = meta.newBalance != null ? meta.newBalance : 0;
+    const d = { id: uid(), name, type: 'Credit card', balance: bal, apr: apr >= 0 ? apr : 0, minPayment: meta.minPayment || 0, payment: null, promoApr: 0, promoEnd: '', startBalance: bal, created: todayISO(), log: [{ id: uid(), date: todayISO(), kind: 'start', balance: bal }] };
+    state.debts.push(d); id = d.id;
+    if (!(apr >= 0)) toast(`Add ${name}'s interest rate on the Debts tab`);
   }
-  const account = acct(imp.account);
-  let anchored = false;
-  if (account && imp.map.balance >= 0) {
-    const rows = imp.data.map((r, i) => ({ i, date: parseDate(r[imp.map.date]), bal: parseAmount(r[imp.map.balance]) })).filter(x => x.date && x.bal !== null);
-    if (rows.length) {
-      const newestFirst = rows[0].date >= rows[rows.length - 1].date;
-      const maxDate = rows.reduce((m, x) => x.date > m ? x.date : m, '');
-      const atMax = rows.filter(x => x.date === maxDate);
-      const pick = newestFirst ? atMax[0] : atMax[atMax.length - 1];
-      if (!account.anchor || maxDate >= account.anchor.date) { account.anchor = { amount: r2(pick.bal), date: maxDate, at: now }; anchored = true; }
-    }
+  if (imp.pdf && imp.pdf.fp && $('#impRemember') && $('#impRemember').checked) {
+    for (const x of [...state.accounts, ...state.debts]) if (x.ids) x.ids = x.ids.filter(f => f !== imp.pdf.fp);
+    const ent = acct(id) || state.debts.find(d => d.id === id);
+    ent.ids = [...(ent.ids || []), imp.pdf.fp];
   }
   save();
+  useImportAccount(id, false);
+  render(); window.scrollTo(0, 0);
+}
+function commitImport() {
+  const imp = ui.imp, inc = imp.rows.filter(r => r.include && !state.txns.some(t => t.key === r.key));
+  const debt = state.debts.find(d => d.id === imp.account), account = acct(imp.account), meta = imp.pdf ? imp.pdf.meta : null;
+  const now = Date.now();
+  for (const r of inc) state.txns.push({ id: uid(), date: r.date, amount: r.amount, catId: r.catId, desc: r.desc, note: '', source: 'import', account: imp.account, key: r.key, created: now });
   const intT = r2(sum(inc.filter(r => r.catId === 'interest'), r => r.amount));
-  ui.imp = null; ui.tab = 'spending'; ui.offset = 0; render();
-  if (account && !account.anchor) setTimeout(() => { if (confirm(`What's ${account.name}'s balance right now? Setting it keeps the balance and forecast right.`)) balanceSheet(account.id); }, 400);
-  toast(`Imported ${inc.length}${intT ? ` · ${money(intT)} interest & fees found` : ''}`);
-  if (debt) {
-    const latest = inc.reduce((m, r) => r.date > m ? r.date : m, '');
-    const intRows = inc.filter(r => r.catId === 'interest' && r.amount > 0);
-    setTimeout(() => {
-      if (confirm(`Update ${debt.name}'s balance from this statement now?`)) debtStmtSheet(debt.id, { interest: intT, date: latest });
-      else if (intRows.length) { for (const r of intRows) debt.log.push({ id: uid(), date: r.date, kind: 'interest', interest: r.amount }); save(); }
-    }, 400);
+  if (account) {
+    if (imp.src === 'csv' && imp.map.balance >= 0) {
+      const rows = imp.data.map(r => ({ date: parseDate(r[imp.map.date]), bal: parseAmount(r[imp.map.balance]) })).filter(x => x.date && x.bal !== null);
+      if (rows.length) {
+        const newestFirst = rows[0].date >= rows[rows.length - 1].date;
+        const maxDate = rows.reduce((m, x) => x.date > m ? x.date : m, '');
+        const atMax = rows.filter(x => x.date === maxDate);
+        const pick = newestFirst ? atMax[0] : atMax[atMax.length - 1];
+        if (!account.anchor || maxDate >= account.anchor.date) account.anchor = { amount: r2(pick.bal), date: maxDate, at: now };
+      }
+    }
+    if (meta && meta.closing != null && $('#impSetBal') && $('#impSetBal').checked) {
+      const d = meta.periodEnd && meta.periodEnd >= meta.lastDate ? meta.periodEnd : meta.lastDate;
+      if (!account.anchor || d >= account.anchor.date) account.anchor = { amount: r2(meta.closing), date: d, at: now };
+    }
   }
+  let logged = false;
+  if (debt && meta && meta.newBalance != null && $('#impLogStmt') && $('#impLogStmt').checked) {
+    debt.balance = r2(meta.newBalance); debt.startBalance = Math.max(debt.startBalance || 0, debt.balance);
+    if (meta.minPayment) debt.minPayment = meta.minPayment;
+    if (meta.apr != null && !debt.apr) debt.apr = meta.apr;
+    debt.log.push({ id: uid(), date: meta.statementDate || meta.lastDate || todayISO(), kind: 'statement', balance: debt.balance, interest: (meta.interest != null ? meta.interest : intT) || undefined });
+    logged = true;
+  }
+  if (debt && !logged) for (const r of inc.filter(r => r.catId === 'interest' && r.amount > 0)) debt.log.push({ id: uid(), date: r.date, kind: 'interest', interest: r.amount });
+  save();
+  imp.results.push({ name: imp.fileName, n: inc.length, accountId: imp.account, interest: intT });
+  nextImportFile();
+}
+function finishImports() {
+  const res = ui.imp.results.filter(r => !r.failed);
+  ui.imp = null; ui.tab = 'spending'; ui.offset = 0; render();
+  const n = sum(res, r => r.n || 0), intT = r2(sum(res, r => r.interest || 0));
+  toast(res.length ? `Imported ${n} transaction${n === 1 ? '' : 's'}${res.length > 1 ? ` from ${res.length} statements` : ''}${intT ? ` · ${money(intT)} interest & fees` : ''}` : 'Nothing imported');
+  const noBal = state.accounts.find(a => !a.anchor && res.some(r => r.accountId === a.id && r.n));
+  if (noBal) setTimeout(() => { if (confirm(`What's ${noBal.name}'s balance right now? Setting it keeps the balance and forecast right.`)) balanceSheet(noBal.id); }, 400);
 }
 
 /* ---------- accounts, bills, income & forecast ---------- */
@@ -1284,19 +1580,30 @@ function homeMoneyCards() {
 }
 
 /* ---------- backup ---------- */
-function exportData() {
-  const blob = new Blob([JSON.stringify(state, null, 1)], { type: 'application/json' });
+async function exportData() {
+  const content = cryptoKey ? JSON.stringify(await encryptText(JSON.stringify(state), cryptoKey, encSalt)) : JSON.stringify(state, null, 1);
+  const blob = new Blob([content], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `finance-tracker-backup-${todayISO()}.json`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
-  state.settings.lastBackup = todayISO(); save(); render(); toast('Backup saved to Downloads');
+  state.settings.lastBackup = todayISO(); save(); render(); toast(cryptoKey ? 'Encrypted backup saved to Downloads (needs your passcode to restore)' : 'Backup saved to Downloads');
 }
 async function restoreData(file) {
   try {
     const s = JSON.parse(await file.text());
-    if (!s || !s.version || !Array.isArray(s.txns)) throw new Error('bad');
-    if (!confirm(`Replace everything on this phone with the backup (${s.txns.length} transactions, ${(s.debts || []).length} debts)?`)) return;
-    state = migrate(s); save(); setTab('home'); toast('Backup restored');
+    if (s && s.ct && s.salt) {
+      ui.restoreBlob = s;
+      openSheet(`<h2>Encrypted backup</h2><p class="small muted" style="margin-top:0">Enter the passcode that was set when this backup was made.</p>
+        <label class="field"><span>Passcode</span><input type="password" inputmode="numeric" id="rsPass"></label>
+        <button class="btn primary block" data-act="restore-pass-save">Restore</button>`);
+      return;
+    }
+    applyRestore(s);
   } catch (e) { toast('That isn’t a Finance Tracker backup file'); }
+}
+function applyRestore(s) {
+  if (!s || !s.version || !Array.isArray(s.txns)) return toast('That isn’t a Finance Tracker backup file');
+  if (!confirm(`Replace everything on this phone with the backup (${s.txns.length} transactions, ${(s.debts || []).length} debts)?`)) return;
+  state = migrate(s); save(); setTab('home'); toast('Backup restored');
 }
 
 /* ---------- events ---------- */
@@ -1328,8 +1635,10 @@ const actions = {
     save(); closeSheet(); render();
   },
   'del-cat': el => { const id = el.dataset.id; if (!confirm('Delete this category?')) return; state.txns.forEach(t => { if (t.catId === id) t.catId = 'other'; }); state.rules = state.rules.filter(r => r.catId !== id); state.categories = state.categories.filter(c => c.id !== id); save(); closeSheet(); render(); },
-  'go-import': () => { ui.imp = { step: 'pick', account: defaultAccountId() }; setTab('import'); },
-  'imp-restart': () => { ui.imp = { step: 'pick', account: ui.imp.account }; render(); },
+  'go-import': () => { ui.imp = { step: 'pick' }; setTab('import'); },
+  'imp-assign': assignImportAccount,
+  'imp-skip': () => { ui.imp.results.push({ name: ui.imp.fileName, n: 0, skipped: true }); nextImportFile(); },
+  'imp-to-assign': () => { ui.imp.step = 'assign'; ui.imp.guess = ui.imp.account; render(); window.scrollTo(0, 0); },
   'imp-review': () => { ui.imp.rows = importRows(); ui.imp.step = 'review'; render(); window.scrollTo(0, 0); },
   'imp-back': () => { ui.imp.step = 'map'; render(); },
   'imp-commit': commitImport,
@@ -1373,7 +1682,7 @@ const changes = {
   income: el => { state.settings.income = r2(parseMoney(el.value)) || 0; save(); $('#budgetSummary').innerHTML = budgetSummary(); },
   'cat-budget': el => { const v = r2(parseMoney(el.value)) || 0; cat(el.dataset.id).budget = v; el.value = v ? v.toFixed(2) : ''; save(); $('#budgetSummary').innerHTML = budgetSummary(); },
   'start-day': el => { state.settings.monthStartDay = Number(el.value); save(); render(); },
-  'imp-account': el => { ui.imp.account = el.value; },
+  'imp-acc-sel': el => { $('#newAccFields').classList.toggle('hidden', el.value !== 'new-account'); $('#newCardFields').classList.toggle('hidden', el.value !== 'new-card'); },
   'imp-map': el => { ui.imp.map[el.dataset.k] = Number(el.value); render(); },
   'imp-sign': el => { ui.imp.outPositive = el.value === '1'; render(); },
   'imp-inc': el => { ui.imp.rows[+el.dataset.i].include = el.checked; rerenderKeepScroll(); },
@@ -1388,7 +1697,7 @@ const changes = {
 };
 document.addEventListener('change', e => {
   const el = e.target;
-  if (el.id === 'impFile' && el.files[0]) return handleImportFile(el.files[0]);
+  if (el.id === 'impFile' && el.files.length) return handleImportFiles([...el.files]);
   if (el.id === 'restoreFile' && el.files[0]) return restoreData(el.files[0]);
   const fn = changes[el.dataset.change]; if (fn) fn(el);
 });
@@ -1405,11 +1714,157 @@ document.addEventListener('keydown', e => {
 });
 window.addEventListener('popstate', () => { if (!$('#sheet').hidden) closeSheet(true); });
 
+/* ---------- passcode lock & encryption (AES-GCM, key derived from the passcode) ---------- */
+const ENC = 'ledger.enc';
+let cryptoKey = null, encSalt = null, pinLen = 0, saveChain = Promise.resolve(), hiddenAt = 0;
+const isLocked = () => !!localStorage.getItem(ENC) && !cryptoKey;
+const toB64 = buf => { const a = new Uint8Array(buf); let s = ''; for (let i = 0; i < a.length; i += 0x8000) s += String.fromCharCode.apply(null, a.subarray(i, i + 0x8000)); return btoa(s); };
+const fromB64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function deriveKey(pin, salt) {
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveKey']);
+  return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 310000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+}
+async function encryptText(text, key, salt) {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(text));
+  return { app: 'finance-tracker', v: 1, salt: toB64(salt), iv: toB64(iv), ct: toB64(ct) };
+}
+async function decryptText(blob, key) {
+  const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromB64(blob.iv) }, key, fromB64(blob.ct));
+  return new TextDecoder().decode(pt);
+}
+function writeEncrypted() {
+  const key = cryptoKey, salt = encSalt, len = pinLen, text = JSON.stringify(state);
+  saveChain = saveChain.then(async () => { localStorage.setItem(ENC, JSON.stringify({ ...(await encryptText(text, key, salt)), len })); })
+    .catch(() => toast('Could not save — storage may be full. Export a backup.'));
+  return saveChain;
+}
+async function setPasscode(pin) {
+  encSalt = crypto.getRandomValues(new Uint8Array(16));
+  cryptoKey = await deriveKey(pin, encSalt); pinLen = pin.length;
+  await writeEncrypted();
+  localStorage.removeItem(KEY);
+}
+async function removePasscode() {
+  await saveChain;
+  localStorage.setItem(KEY, JSON.stringify(state));
+  localStorage.removeItem(ENC);
+  cryptoKey = null; encSalt = null; pinLen = 0;
+}
+async function checkPasscode(pin) {
+  const blob = JSON.parse(localStorage.getItem(ENC));
+  try { await decryptText(blob, await deriveKey(pin, fromB64(blob.salt))); return true; } catch (e) { return false; }
+}
+
+/* lock screen */
+let lockEntry = '', lockFails = 0, lockUntil = 0;
+function showLock() {
+  closeSheet();
+  state = defaultState();
+  $('#view').innerHTML = '';
+  const blob = JSON.parse(localStorage.getItem(ENC) || '{}');
+  pinLen = blob.len || 6; lockEntry = '';
+  let el = $('#lock');
+  if (!el) { el = document.createElement('div'); el.id = 'lock'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="lock-inner"><img src="icon-192.png" alt="" width="64" height="64" style="border-radius:16px"><h2>Finance Tracker</h2><p class="muted small" id="lockMsg">Enter your passcode</p>
+    <div class="dots" id="lockDots">${'<span></span>'.repeat(pinLen)}</div>
+    <div class="keypad">${[1, 2, 3, 4, 5, 6, 7, 8, 9, '', 0, '⌫'].map(k => k === '' ? '<span></span>' : `<button type="button" data-key="${k}" aria-label="${k === '⌫' ? 'Delete' : k}">${k}</button>`).join('')}</div></div>`;
+  el.hidden = false;
+}
+function updateDots() { $$('#lockDots span').forEach((s, i) => s.classList.toggle('on', i < lockEntry.length)); }
+async function tryUnlock() {
+  const pin = lockEntry, blob = JSON.parse(localStorage.getItem(ENC));
+  $('#lockMsg').textContent = 'Unlocking…';
+  try {
+    const salt = fromB64(blob.salt), key = await deriveKey(pin, salt);
+    const data = JSON.parse(await decryptText(blob, key));
+    cryptoKey = key; encSalt = salt; pinLen = pin.length; lockFails = 0;
+    state = migrate(data);
+    $('#lock').hidden = true; lockEntry = '';
+    render();
+    if (pendingAdd) { pendingAdd = false; txnSheet(null); }
+  } catch (e) {
+    lockFails++; lockEntry = ''; updateDots();
+    const dots = $('#lockDots'); dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake');
+    if (lockFails >= 5) { lockUntil = Date.now() + 30000; $('#lockMsg').textContent = 'Too many tries. Wait 30 seconds.'; }
+    else $('#lockMsg').textContent = 'Wrong passcode, try again';
+  }
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('#lock [data-key]'); if (!b) return;
+  if (Date.now() < lockUntil) return;
+  const k = b.dataset.key;
+  if (k === '⌫') lockEntry = lockEntry.slice(0, -1);
+  else if (lockEntry.length < pinLen) lockEntry += k;
+  updateDots();
+  if (lockEntry.length === pinLen) setTimeout(tryUnlock, 80);
+});
+document.addEventListener('keydown', e => {
+  if (!$('#lock') || $('#lock').hidden) return;
+  if (/^\d$/.test(e.key)) { const b = $(`#lock [data-key="${e.key}"]`); if (b) b.click(); }
+  if (e.key === 'Backspace') { const b = $('#lock [data-key="⌫"]'); if (b) b.click(); }
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { hiddenAt = Date.now(); return; }
+  const mins = state.settings && state.settings.lockAfter != null ? Number(state.settings.lockAfter) : 5;
+  if (cryptoKey && hiddenAt && Date.now() - hiddenAt >= mins * 60000) lockNow();
+});
+async function lockNow() { await saveChain; cryptoKey = null; showLock(); }
+
+/* security settings sheet */
+function securitySheet() {
+  const on = !!cryptoKey;
+  openSheet(`<h2>🔒 Passcode lock</h2>
+    ${on ? `<p class="small" style="margin-top:0">On. Your data is encrypted on this phone and needs the passcode to open.</p>
+      <label class="field"><span>Lock automatically when the app has been in the background for</span><select id="secAfter">${[[0, 'Straight away'], [1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [60, '1 hour']].map(([v, l]) => `<option value="${v}" ${Number(state.settings.lockAfter ?? 5) === v ? 'selected' : ''}>${l}</option>`).join('')}</select></label>
+      <div class="btn-row"><button class="btn" data-act="sec-lock">Lock now</button><button class="btn" data-act="sec-change">Change passcode</button></div>
+      <button class="btn danger block" style="margin-top:8px" data-act="sec-off">Turn off passcode</button>`
+    : `<p class="small" style="margin-top:0">Choose a 4–8 digit passcode. Your data is then encrypted on this phone, and the app asks for the passcode when you open it.</p>
+      <label class="field"><span>New passcode</span><input type="password" inputmode="numeric" pattern="[0-9]*" id="secNew" autocomplete="new-password" maxlength="8"></label>
+      <label class="field"><span>Type it again</span><input type="password" inputmode="numeric" pattern="[0-9]*" id="secNew2" autocomplete="new-password" maxlength="8"></label>
+      <div class="banner warn small">If you forget the passcode, the data can't be recovered, not even by me. Save a backup first.</div>
+      <button class="btn primary block" data-act="sec-set">Turn on passcode</button>`}`);
+}
+function changePasscodeSheet() {
+  openSheet(`<h2>Change passcode</h2>
+    <label class="field"><span>Current passcode</span><input type="password" inputmode="numeric" pattern="[0-9]*" id="secOld" maxlength="8"></label>
+    <label class="field"><span>New passcode (4–8 digits)</span><input type="password" inputmode="numeric" pattern="[0-9]*" id="secNew" maxlength="8"></label>
+    <label class="field"><span>Type it again</span><input type="password" inputmode="numeric" pattern="[0-9]*" id="secNew2" maxlength="8"></label>
+    <button class="btn primary block" data-act="sec-change-save">Change passcode</button>`);
+}
+function newPinValid() {
+  const a = $('#secNew').value, b = $('#secNew2').value;
+  if (!/^\d{4,8}$/.test(a)) { toast('Use 4 to 8 digits'); return null; }
+  if (a !== b) { toast('The two passcodes don’t match'); return null; }
+  return a;
+}
+Object.assign(actions, {
+  security: securitySheet,
+  'sec-set': async () => { const pin = newPinValid(); if (!pin) return; await setPasscode(pin); closeSheet(); render(); toast('Passcode on 🔒'); },
+  'sec-lock': () => lockNow(),
+  'sec-change': changePasscodeSheet,
+  'sec-change-save': async () => { if (!(await checkPasscode($('#secOld').value))) return toast('Current passcode is wrong'); const pin = newPinValid(); if (!pin) return; await setPasscode(pin); closeSheet(); toast('Passcode changed'); },
+  'sec-off': () => openSheet(`<h2>Turn off passcode</h2><p class="small muted" style="margin-top:0">Your data will be stored without encryption on this phone.</p>
+    <label class="field"><span>Current passcode</span><input type="password" inputmode="numeric" pattern="[0-9]*" id="secOld" maxlength="8"></label>
+    <button class="btn danger block" data-act="sec-off-save">Turn off passcode</button>`),
+  'sec-off-save': async () => { if (!(await checkPasscode($('#secOld').value))) return toast('Wrong passcode'); await removePasscode(); closeSheet(); render(); toast('Passcode turned off'); },
+  'restore-pass-save': async () => {
+    try {
+      const blob = ui.restoreBlob, key = await deriveKey($('#rsPass').value, fromB64(blob.salt));
+      const s = JSON.parse(await decryptText(blob, key));
+      ui.restoreBlob = null; closeSheet(); applyRestore(s);
+    } catch (e) { toast('Wrong passcode for that backup'); }
+  },
+});
+document.addEventListener('change', e => { if (e.target.id === 'secAfter') { state.settings.lockAfter = Number(e.target.value); save(); } });
+
 /* ---------- PWA ---------- */
 let deferredInstall = null;
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; if (ui.tab === 'more') render(); });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
-render();
-if (new URLSearchParams(location.search).get('add')) { history.replaceState(null, '', location.pathname); txnSheet(null); }
+let pendingAdd = !!new URLSearchParams(location.search).get('add');
+if (pendingAdd) history.replaceState(null, '', location.pathname);
+if (localStorage.getItem(ENC)) showLock();
+else { render(); if (pendingAdd) { pendingAdd = false; txnSheet(null); } }
