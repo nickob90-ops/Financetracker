@@ -5,26 +5,24 @@ A small app that installs on an Android phone from Chrome. No app store, no acco
 
 ## What it does
 
-- **Quick add**: tap **+**, type the amount, pick a category and the account, then Save. It tells you how much is left in that budget.
-  Long-press the home-screen icon for an "Add spend" shortcut.
-- **Accounts**: your current account, joint account, savings, investments and cash, each with a running balance and a net-worth total.
-  Each statement import keeps the balance right. You can also tap **Update balance** and type what your banking app says.
-- **"Will we run low?" forecast**: day-by-day balance for the next 60 days, built from your bills, expected income, planned moves, debt payments and typical weekly spending.
-  It warns you if an account could drop below the safety level you set.
-- **Bills**: water, energy, council tax, insurance, broadband and so on, with how often each is paid, which account it comes from, what's due in the next 30 days and renewal reminders.
-  Importing a statement spots regular payments and offers to add them.
-- **Income plan**: e.g. Child Benefit → Kids savings, or £300 of salary → joint account.
-  When the money arrives it asks you to confirm you've moved it and records the move, so every pound is accounted for.
-- **Budget** (⚙ menu): a monthly limit per category, and the month can start on payday. It shows income minus budgets, debt payments and savings moves.
-- **Debts**: balance, APR, minimum payment and 0% promo periods. It shows your debt-free date, the interest still to pay, highest-interest-first or smallest-balance-first plans, and what paying a bit more would save.
-  Log monthly statements to track the interest each debt costs.
-- **Import statements**: pick one or several **PDF** or **CSV** statements at once (current, joint, savings and credit cards).
-  It reads the bank, account number or card ending and works out which account each one belongs to. The first time, you confirm or pick the account (or create it); after that it's recognised automatically.
-  It sorts transactions into categories, skips duplicates and things you already added by hand, flags interest and fees, sets the closing balance, logs card statements (balance, interest, minimum), and learns from your corrections.
-  PDFs are read on the phone itself, nothing is uploaded. Scanned (photo) statements can't be read; use the CSV download for those. Every bank lays its PDFs out differently, so if one reads wrongly, use CSV for that bank.
-- **Passcode lock** (⚙ → Privacy lock): a 4–8 digit passcode. Your data is then stored encrypted and backups are encrypted too. It locks itself after a few minutes in the background.
-  **If you forget the passcode the data can't be recovered** (not even by me), so keep a backup and remember the code.
-- **Backup / restore** to a JSON file (keep a copy in Google Drive).
+Four tabs and a big **+** in the middle:
+
+- **Home**: one number up top, **safe to spend until payday**. That's what's left in your everyday accounts once the bills, debt payments and savings moves due before payday have gone out, minus a small safety buffer. Tap "How is this worked out?" to see every item.
+  Below it: a short **Needs you** list (money to move, an account that could run low and why, insurance renewals, regular payments found in your statements), your accounts, the next 7 days, debts and recent spending.
+- **+ (quick add)**: type the amount on the keypad, tap one of your usual places (e.g. Greggs) or a category, then Add. Long-press the home-screen icon for an "Add spend" shortcut.
+- **Activity**: add statements, where your money went this month (tap a category to filter), the last 6 months and every transaction.
+- **Plan**: a typical month (money in, bills, debt payments, savings, what's left), your income and where it goes (e.g. Child Benefit → Kids savings), bills and regular moves between accounts, and spending limits.
+- **Money**: what you have and what you owe, each account (with a 60-day "will we run low?" forecast), and your cards and loans with your debt-free date and payoff plan.
+
+**Adding statements** (PDF or CSV, several at once): it works out which account each one belongs to (you confirm the first time), sorts the spending, skips duplicates, sets the balance and logs card interest.
+Afterwards it shows what it **found**: salary, Child Benefit, bills and regular transfers. Tick the right ones and they go into your plan.
+Made a mistake? **⚙ Settings → Statements you've added → Undo** removes that statement's transactions so you can add it again.
+PDFs are read on the phone itself; nothing is uploaded. Scanned (photo) statements can't be read; use the bank's CSV download for those.
+
+**Passcode** (⚙ Settings): a 4–8 digit passcode. Your data and backups are then encrypted. It locks itself after a few minutes in the background.
+**If you forget the passcode the data can't be recovered** (not even by me), so keep a backup and remember the code.
+
+**Backup / restore** (⚙ Settings) to a file. Keep a copy in Google Drive.
 
 ### Joint account tip
 The data lives on one phone. Whoever looks after the money can import the joint account's statement each week or month.
@@ -49,7 +47,7 @@ To share with a partner, send them a backup file and they restore it on their ph
 ## Important: backups
 
 Your data is stored inside Chrome on your phone. Uninstalling the app, clearing Chrome's site data or changing phones will lose it.
-Use **⚙ → Save backup** every few weeks and keep the file in Google Drive. **Restore backup** loads it on a new phone.
+Use **⚙ Settings → Save backup** every few weeks and keep the file in Google Drive. **Restore backup** loads it on a new phone.
 
 ## Updating the app later
 
