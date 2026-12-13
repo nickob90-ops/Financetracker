@@ -175,6 +175,23 @@ function simulate(debts, budget, strategy) {
 const defaultPlanBudget = () => r2(sum(activeDebts(), plannedPayment));
 const planBudget = () => state.settings.planBudget != null ? Number(state.settings.planBudget) : defaultPlanBudget();
 const plan = (extra = 0) => simulate(activeDebts(), planBudget() + extra, state.settings.strategy);
+// the monthly amount that clears everything within `months` (for "what would it take?")
+function neededPayment(months) {
+  const ad = activeDebts(); if (!ad.length) return 0;
+  let lo = Math.max(1, r2(sum(ad, monthlyInterest))), hi = r2(sum(ad, d => d.balance)) + 1;
+  for (let i = 0; i < 30 && hi - lo > 1; i++) { const mid = (lo + hi) / 2, sm = simulate(ad, mid, state.settings.strategy); if (!sm.never && sm.months <= months) hi = mid; else lo = mid; }
+  return Math.ceil(hi / 5) * 5;
+}
+const debtsWithoutPayment = () => activeDebts().filter(d => !plannedPayment(d));
+// plain-English summary when the plan doesn't clear: what's missing and what it would take
+function neverText(budget) {
+  const mi = r2(sum(activeDebts(), monthlyInterest)), missing = debtsWithoutPayment(), n3 = neededPayment(36), n5 = neededPayment(60);
+  const parts = [];
+  if (missing.length) parts.push(`No monthly payment is set for <b>${missing.map(d => esc(d.name)).join(', ')}</b>, so the app thinks nothing is being paid off ${missing.length > 1 ? 'them' : 'it'}. Add what you pay and this will update.`);
+  parts.push(`${budget > 0 ? `The plan has ${money(budget, true)} a month going to debts, but interest adds about ${money(mi, true)} a month` : `No payments are set yet, and interest adds about ${money(mi, true)} a month`}, so the total isn't coming down.`);
+  parts.push(`Paying about <b>${money(n5, true)} a month</b> would clear it all in 5 years${n3 > n5 ? `, or ${money(n3, true)} a month in 3 years` : ''}.`);
+  return parts.join(' ');
+}
 const monthDate = (start, m) => new Date(start.getFullYear(), start.getMonth() + m, 1);
 
 /* ---------- categorisation ---------- */
@@ -410,8 +427,8 @@ function viewHome() {
   const ad = activeDebts();
   if (ad.length) {
     const pl = plan(), mi = r2(sum(ad, monthlyInterest));
-    out += `<div class="card tap" data-act="tab" data-tab="debts"><div class="row between"><div><div class="muted small">You owe</div><div class="big-num num">${money(owed, true)}</div></div><div class="right"><div class="muted small">Debt-free</div><div class="big-num">${pl.never ? '<span class="bad">Never</span>' : fmtMonthYr(monthDate(pl.start, pl.months))}</div></div></div>
-      <p class="small" style="margin:8px 0 0">${mi > 0 ? `Interest costs you about <b class="bad num">${money(mi)}</b> a month. ` : ''}<span class="link">See your plan ›</span></p></div>`;
+    out += `<div class="card tap" data-act="tab" data-tab="debts"><div class="row between"><div><div class="muted small">You owe</div><div class="big-num num">${money(owed, true)}</div></div><div class="right"><div class="muted small">Debt-free</div><div class="big-num">${pl.never ? (debtsWithoutPayment().length ? '<span class="muted">Payments missing</span>' : '<span class="bad">Not at this rate</span>') : fmtMonthYr(monthDate(pl.start, pl.months))}</div></div></div>
+      <p class="small" style="margin:8px 0 0">${pl.never ? (debtsWithoutPayment().length ? `Add what you pay each month on ${debtsWithoutPayment().map(d => esc(d.name)).join(', ')} to see your debt-free date. ` : `Interest is about <b class="bad num">${money(mi)}</b> a month. About <b>${money(neededPayment(60), true)} a month</b> would clear it in 5 years. `) : mi > 0 ? `Interest costs you about <b class="bad num">${money(mi)}</b> a month. ` : ''}<span class="link">See your plan ›</span></p></div>`;
   }
 
   // 6. Recent
@@ -433,14 +450,14 @@ function setupSteps() {
   const skip = state.settings.setupSkip || {};
   const imported = id => state.txns.some(t => t.account === id && t.source === 'import');
   const own = state.accounts.filter(a => !isShared(a)), shared = state.accounts.filter(isShared);
-  const noRate = activeDebts().find(d => !Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO()));
+  const noRate = activeDebts().find(d => (!Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO())) || !plannedPayment(d));
   const steps = [
     { k: 'own', title: 'Add your bank statements', why: 'Download them from your banking app or website (PDF or CSV) and pick them all at once: your account, the joint account and any cards. Or share them to this app from the banking app.', done: own.some(a => imported(a.id)), act: 'go-import', btn: 'Add statements' },
     { k: 'joint', title: 'Add the joint account', why: "Its bills and warnings are tracked, but it isn't counted as your money.", done: shared.some(a => imported(a.id)), act: 'go-import', btn: 'Add its statement', skip: "I don't have one" },
     { k: 'cards', title: 'Add credit cards and loans', why: 'A card statement brings in the balance, interest and minimum payment. Loans can be typed in.', done: state.debts.length > 0, act: 'go-import', btn: 'Add a card statement', alt: ['debt-form', 'Type one in'], skip: "I don't have any" },
     { k: 'found', title: 'Check the bills and income it found', why: 'Untick anything that looks wrong. The rest goes into your plan.', done: state.bills.length > 0 && state.incomes.length > 0, act: 'setup-found', btn: 'Check them' },
     { k: 'bal', title: "Check today's balances", why: 'One screen with every account. Make each one match your banking app.', done: !!state.settings.balChecked && state.accounts.every(a => a.anchor), act: 'setup-balances', btn: 'Check balances' },
-    ...(state.debts.length ? [{ k: 'rates', title: 'Add card interest rates', why: "They're on each statement, usually near the end, as a % APR.", done: !noRate, act: 'debt-form', id: noRate ? noRate.id : '', btn: 'Add the rate' }] : []),
+    ...(state.debts.length ? [{ k: 'rates', title: 'Add interest rates and monthly payments', why: noRate ? `${esc(noRate.name)} needs its ${!plannedPayment(noRate) ? 'monthly payment' : 'interest rate (% APR, on the statement)'} so the app can work out when it'll be paid off.` : '', done: !noRate, act: 'debt-form', id: noRate ? noRate.id : '', btn: noRate ? `Fill in ${esc(noRate.name)}` : '' }] : []),
     { k: 'paper', title: "Add bills that aren't in statements", why: 'e.g. yearly insurance or a council tax bill. Upload the PDF or a photo.', done: state.bills.some(b => b.info), act: 'setup-paper', btn: 'Upload a bill', skip: 'Not now' },
     { k: 'pots', title: 'Set money aside (optional)', why: "e.g. a child's money kept in the joint account, topped up by Child Benefit.", done: (state.pots || []).length > 0, act: 'pot-form', btn: 'Set money aside', skip: 'Not needed' },
   ];
@@ -482,6 +499,7 @@ function needsYou() {
   for (const a of state.accounts) if (!a.anchor && (forecastable(a) || state.txns.some(t => t.account === a.id))) out.push({ icon: ACC_EMOJI[a.type] || '🏦', html: `What's in <b>${esc(a.name)}</b> right now? Set the balance.`, act: 'acc-balance', id: a.id });
   const other = state.txns.filter(t => t.catId === 'other' && t.amount > 0 && t.date >= addDaysISO(todayISO(), -60)).length;
   if (other >= 3) out.push({ icon: '🏷️', html: `<b>${other}</b> transactions are in “Other”. Sort them so your spending makes sense.`, act: 'fix-other' });
+  for (const d of debtsWithoutPayment()) out.push({ icon: '💳', html: `How much do you pay on <b>${esc(d.name)}</b> each month? Without it, the app can't work out when it'll be paid off.`, act: 'debt-form', id: d.id });
   for (const d of activeDebts()) if (!Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO())) out.push({ icon: '💳', html: `What's the interest rate (APR) on <b>${esc(d.name)}</b>? It's on the statement.`, act: 'debt-form', id: d.id });
   const lb = state.settings.lastBackup;
   if (state.txns.length > 15 && (!lb || daysBetween(lb, todayISO()) > 30)) out.push({ icon: '💾', html: `Save a backup. Your data only lives on this phone${lb ? ` (last backup ${fmtDay(lb)})` : ''}.`, act: 'export' });
@@ -606,7 +624,7 @@ function viewDebts() {
     <div class="right"><div class="muted small">Interest / month</div><div class="big-num num bad">${money(mi)}</div></div></div>`;
   if (ad.length) {
     out += pl.never
-      ? `<div class="banner warn" style="margin:12px 0 0">⚠ At ${money(budget)} a month these debts won't clear — the payments don't beat the interest. Try a higher monthly amount below.</div>`
+      ? `<div class="banner warn" style="margin:12px 0 0">${neverText(budget)}</div>`
       : `<p style="margin:12px 0 4px">Debt-free by <b>${fmtMonth(monthDate(pl.start, pl.months))}</b> <span class="muted">(${monthsText(pl.months)})</span></p><p class="small muted" style="margin:0">Total interest still to pay: <b class="bad">${money(pl.totalInterest, true)}</b></p>`;
     if (!pl.never && pl.series.length > 1) {
       const step = Math.max(1, Math.ceil(pl.series.length / 60));
@@ -627,8 +645,8 @@ function viewDebts() {
       out += `<h3>What if I paid a bit more?</h3><table class="data"><tr><th>Extra / month</th><th class="n">Debt-free</th><th class="n">Interest saved</th></tr>` +
         extras.map(({ e, s }) => `<tr><td>+${money(e, true)}</td><td class="n">${fmtMonthYr(monthDate(s.start, s.months))} <span class="muted tiny">(${pl.months - s.months} mo sooner)</span></td><td class="n good">${money(pl.totalInterest - s.totalInterest, true)}</td></tr>`).join('') + `</table>`;
     } else {
-      const fix = extras.find(x => !x.s.never);
-      if (fix) out += `<p class="small">Adding <b>${money(fix.e, true)}/month</b> would clear everything by ${fmtMonth(monthDate(fix.s.start, fix.s.months))}.</p>`;
+      const opts = [36, 60, 120].map(m => ({ m, p: neededPayment(m) })).filter((x, i, a) => !i || x.p < a[i - 1].p);
+      out += `<h3>What it would take</h3><table class="data"><tr><th>Pay each month</th><th class="n">Debt-free</th></tr>${opts.map(x => { const sm = simulate(activeDebts(), x.p, state.settings.strategy); return `<tr class="tap" data-act="set-plan-budget" data-v="${x.p}"><td>${money(x.p, true)}</td><td class="n">${fmtMonthYr(monthDate(sm.start, sm.months))} <span class="muted tiny">(${monthsText(sm.months)})</span></td></tr>`; }).join('')}</table><p class="tiny muted">Tap one to use it as your plan.</p>`;
     }
     out += `</div>`;
   }
@@ -2093,7 +2111,7 @@ function viewMoney() {
   const ad = activeDebts();
   if (ad.length) {
     const pl = plan(), mi = r2(sum(ad, monthlyInterest));
-    out += `<div class="card tap" data-act="tab" data-tab="debts"><div class="row between"><div><div class="muted small">Debt-free</div><div class="big-num">${pl.never ? '<span class="bad">Not at this rate</span>' : fmtMonthYr(monthDate(pl.start, pl.months))}</div></div><div class="right"><div class="muted small">Interest a month</div><div class="big-num num bad">${money(mi)}</div></div></div>
+    out += `<div class="card tap" data-act="tab" data-tab="debts"><div class="row between"><div><div class="muted small">Debt-free</div><div class="big-num">${pl.never ? (debtsWithoutPayment().length ? '<span class="muted">Payments missing</span>' : '<span class="bad">Not at this rate</span>') : fmtMonthYr(monthDate(pl.start, pl.months))}</div></div><div class="right"><div class="muted small">Interest a month</div><div class="big-num num bad">${money(mi)}</div></div></div>
       <p class="small" style="margin:8px 0 0"><span class="link">See your payoff plan and what paying more would save ›</span></p></div>`;
   }
   out += state.debts.map(d => `<div class="card tap" data-act="debt-detail" data-id="${d.id}"><div class="row between"><div class="row" style="min-width:0"><span class="emoji">💳</span><div style="min-width:0"><b>${esc(d.name)}</b><div class="muted tiny">${d.balance > 0.005 ? `${rateOn(d, todayISO())}% APR · ${money(monthlyInterest(d))} interest a month` : 'Paid off ✓'}</div></div></div><div class="big-num num ${d.balance > 0.005 ? 'bad' : 'good'}">${money(d.balance, true)}</div></div></div>`).join('');
@@ -2419,6 +2437,7 @@ const actions = {
   },
   'del-cat': el => { const id = el.dataset.id; if (!confirm('Delete this category?')) return; state.txns.forEach(t => { if (t.catId === id) t.catId = 'other'; }); state.rules = state.rules.filter(r => r.catId !== id); state.categories = state.categories.filter(c => c.id !== id); save(); closeSheet(); render(); },
   'go-import': () => { ui.imp = { step: 'pick' }; setTab('import'); },
+  'set-plan-budget': el => { state.settings.planBudget = Number(el.dataset.v); save(); render(); toast(`Plan set to ${money(Number(el.dataset.v), true)} a month`); },
   'setup-skip': el => { state.settings.setupSkip = { ...(state.settings.setupSkip || {}), [el.dataset.k]: true }; save(); render(); },
   'setup-show': () => { state.settings.setupHidden = false; save(); setTab('home'); },
   'setup-hide': () => { state.settings.setupHidden = true; save(); render(); toast('Hidden. Everything is still in Plan and Money.'); },
