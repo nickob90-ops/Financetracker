@@ -286,3 +286,6 @@ table.data tr.tap td { cursor: pointer; }
 .qa-amount { font-size: 2.6rem; margin: 0 0 8px; }
 .qa-keys button { height: 50px; }
 #toast { top: calc(env(safe-area-inset-top, 0px) + 12px); bottom: auto; }
+.facts { margin: 8px 0 0; padding-left: 18px; }
+.facts li { margin: 4px 0; }
+label.btn { text-align: center; }

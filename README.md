@@ -19,6 +19,8 @@ Afterwards it shows what it **found**: salary, Child Benefit, bills and regular 
 Made a mistake? **⚙ Settings → Statements you've added → Undo** removes that statement's transactions so you can add it again.
 PDFs are read on the phone itself; nothing is uploaded. Scanned (photo) statements can't be read; use the bank's CSV download for those.
 
+**Uploading bills** (Plan → Bills → 📄 Upload a bill): energy, water, council tax, broadband, phone and insurance bills as PDFs. It reads who it's from, what you pay and when, the estimated yearly cost, whether your account is in credit or owes money, and when a fixed price or policy ends (you get a reminder a month before). You check the details, then it adds or updates that bill. Bills put in with your statements are spotted and read the same way. Only the details are kept, not the PDF.
+
 **Passcode** (⚙ Settings): a 4–8 digit passcode. Your data and backups are then encrypted. It locks itself after a few minutes in the background.
 **If you forget the passcode the data can't be recovered** (not even by me), so keep a backup and remember the code.
 
