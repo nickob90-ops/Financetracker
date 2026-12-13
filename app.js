@@ -147,10 +147,14 @@ const totalBudget = () => r2(sum(spendCats(), c => c.budget));
 function rateOn(d, dateISO) { return d.promoEnd && dateISO <= d.promoEnd ? (Number(d.promoApr) || 0) : Number(d.apr) || 0; }
 const monthlyInterest = d => r2((Number(d.balance) || 0) * rateOn(d, todayISO()) / 100 / 12);
 const plannedPayment = d => Number(d.payment) || Number(d.minPayment) || 0;
+// the least you must pay: the minimum, or for a fixed loan payment, that payment
+const minOf = d => Number(d.minPayment) || (/loan|finance|mortgage/i.test(d.type || '') ? Number(d.payment) || 0 : 0);
 const activeDebts = () => state.debts.filter(d => (Number(d.balance) || 0) > 0.005);
 
-function simulate(debts, budget, strategy) {
-  const ds = debts.filter(d => d.balance > 0.005).map(d => ({ id: d.id, bal: Number(d.balance), min: Number(d.minPayment) || 0, src: d, interest: 0, month: null }));
+function simulate(debts, budget, strategy, opts = {}) {
+  const ds = debts.filter(d => d.balance > 0.005).map(d => ({ id: d.id, bal: Number(d.balance), min: minOf(d), src: d, interest: 0, month: null, paid1: 0 }));
+  const cmp = dISO => strategy === 'snowball' ? (a, b) => a.bal - b.bal : (a, b) => rateOn(b.src, dISO) - rateOn(a.src, dISO) || a.bal - b.bal;
+  if (opts.lump > 0) { let l = opts.lump; for (const x of [...ds].sort(cmp(todayISO()))) { const p = Math.min(l, x.bal); x.bal -= p; l -= p; if (x.bal <= 0.005) { x.bal = 0; x.month = 0; } } }
   const start = new Date(); start.setDate(1);
   const series = [{ date: new Date(start), total: r2(sum(ds, x => x.bal)) }];
   let totalInterest = 0, m = 0;
@@ -159,18 +163,20 @@ function simulate(debts, budget, strategy) {
     m++;
     const date = new Date(start.getFullYear(), start.getMonth() + m, 1);
     const dISO = iso(date);
-    for (const x of ds) if (x.bal > 0.005) { const i = x.bal * rateOn(x.src, dISO) / 100 / 12; x.bal += i; x.interest += i; totalInterest += i; }
-    let avail = budget;
-    for (const x of ds) if (x.bal > 0.005) { const p = Math.min(x.min, x.bal, avail); x.bal -= p; avail -= p; }
-    const order = ds.filter(x => x.bal > 0.005).sort(strategy === 'snowball' ? (a, b) => a.bal - b.bal : (a, b) => rateOn(b.src, dISO) - rateOn(a.src, dISO) || a.bal - b.bal);
-    for (const x of order) { if (avail <= 0) break; const p = Math.min(avail, x.bal); x.bal -= p; avail -= p; }
+    for (const x of ds) if (x.bal > 0.005) { const i = x.bal * rateOn(x.src, dISO) / 100 / 12; x.bal += i; x.interest += i; totalInterest += i; x.lastI = i; }
+    // minimums only: card minimums shrink with the balance (typically interest + 1%, at least £25), loans stay fixed
+    if (opts.minsOnly) for (const x of ds) if (x.bal > 0.005 && !/loan|finance|mortgage/i.test(x.src.type || '')) x.min = Math.max(Math.min(25, x.bal), x.lastI + (x.bal - x.lastI) * 0.01);
+    let avail = opts.minsOnly ? Infinity : budget;
+    for (const x of ds) if (x.bal > 0.005) { const p = Math.min(x.min, x.bal, avail); x.bal -= p; avail -= p; if (m === 1) x.paid1 += p; }
+    const order = ds.filter(x => x.bal > 0.005).sort(cmp(dISO));
+    if (!opts.minsOnly) for (const x of order) { if (avail <= 0) break; const p = Math.min(avail, x.bal); x.bal -= p; avail -= p; if (m === 1) x.paid1 += p; }
     for (const x of ds) if (x.bal <= 0.005 && x.month === null) { x.bal = 0; x.month = m; }
     series.push({ date, total: r2(sum(ds, x => x.bal)) });
     // Stop early if it is clearly never going to clear (balance growing after a year)
     if (m > 24 && series[m].total >= series[m - 12].total) { m = MAX; break; }
   }
   const never = m >= MAX;
-  return { months: m, never, series, totalInterest: r2(totalInterest), per: Object.fromEntries(ds.map(x => [x.id, { month: x.month, interest: r2(x.interest) }])), start };
+  return { months: m, never, series, totalInterest: r2(totalInterest), per: Object.fromEntries(ds.map(x => [x.id, { month: x.month, interest: r2(x.interest), first: r2(x.paid1) }])), start };
 }
 const defaultPlanBudget = () => r2(sum(activeDebts(), plannedPayment));
 const planBudget = () => state.settings.planBudget != null ? Number(state.settings.planBudget) : defaultPlanBudget();
@@ -290,7 +296,7 @@ function rerenderKeepScroll() { const y = window.scrollY; render(); window.scrol
 function niceMax(v) {
   if (v <= 0) return 1;
   const p = Math.pow(10, Math.floor(Math.log10(v))); const n = v / p;
-  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10) * p;
+  return (n <= 1 ? 1 : n <= 2 ? 2 : n <= 3 ? 3 : n <= 4 ? 4 : n <= 5 ? 5 : n <= 6 ? 6 : n <= 8 ? 8 : 10) * p;
 }
 function lineChart(id, pts, ariaLabel) {
   const W = 340, H = 170, L = 44, R = 10, T = 12, B = 22;
@@ -427,8 +433,10 @@ function viewHome() {
   const ad = activeDebts();
   if (ad.length) {
     const pl = plan(), mi = r2(sum(ad, monthlyInterest));
+    const st = r2(sum(state.debts, d => Math.max(Number(d.startBalance) || 0, Number(d.balance) || 0))), po = r2(sum(state.debts, d => Math.max(0, (Number(d.startBalance) || 0) - (Number(d.balance) || 0))));
+    const bar = po > 0.5 && st > 0 ? `<div class="bar" style="margin-top:10px"><span style="width:${Math.min(100, po / st * 100).toFixed(1)}%;background:var(--good)"></span></div><div class="tiny muted">${money(po, true)} paid off so far · ${Math.round(po / st * 100)}%</div>` : '';
     out += `<div class="card tap" data-act="tab" data-tab="debts"><div class="row between"><div><div class="muted small">You owe</div><div class="big-num num">${money(owed, true)}</div></div><div class="right"><div class="muted small">Debt-free</div><div class="big-num">${pl.never ? (debtsWithoutPayment().length ? '<span class="muted">Payments missing</span>' : '<span class="bad">Not at this rate</span>') : fmtMonthYr(monthDate(pl.start, pl.months))}</div></div></div>
-      <p class="small" style="margin:8px 0 0">${pl.never ? (debtsWithoutPayment().length ? `Add what you pay each month on ${debtsWithoutPayment().map(d => esc(d.name)).join(', ')} to see your debt-free date. ` : `Interest is about <b class="bad num">${money(mi)}</b> a month. About <b>${money(neededPayment(60), true)} a month</b> would clear it in 5 years. `) : mi > 0 ? `Interest costs you about <b class="bad num">${money(mi)}</b> a month. ` : ''}<span class="link">See your plan ›</span></p></div>`;
+      <p class="small" style="margin:8px 0 0">${pl.never ? (debtsWithoutPayment().length ? `Add what you pay each month on ${debtsWithoutPayment().map(d => esc(d.name)).join(', ')} to see your debt-free date. ` : `Interest is about <b class="bad num">${money(mi)}</b> a month. About <b>${money(neededPayment(60), true)} a month</b> would clear it in 5 years. `) : mi > 0 ? `Interest costs you about <b class="bad num">${money(mi)}</b> a month. ` : ''}<span class="link">See your plan ›</span></p>${bar}</div>`;
   }
 
   // 6. Recent
@@ -634,43 +642,85 @@ function viewDebts() {
   const ad = activeDebts(), all = state.debts;
   let out = '';
   if (!all.length) {
-    return `<div class="card"><h2>Track your debts</h2><p class="muted small">Add each credit card, loan, overdraft or Buy-Now-Pay-Later. It works out the interest each month and estimates when you'll be debt-free.</p><button class="btn primary block" data-act="debt-form">Add a debt</button></div>`;
+    return `<div class="card hero-card"><h2 style="font-size:1.2rem">Your way out of debt</h2><p class="small muted" style="margin-top:0">Add every credit card, loan, overdraft, car finance and Buy Now Pay Later. The app builds you a plan: what to pay on each one every month, the order to clear them, your debt-free date, and how to get there faster.</p>
+      <button class="btn primary block" data-act="go-import">Add a card statement</button><button class="btn block" style="margin-top:8px" data-act="debt-form">Type a debt in</button></div>` + debtHelpCard();
   }
   const total = r2(sum(ad, d => d.balance)), mi = r2(sum(ad, monthlyInterest));
-  const budget = planBudget(), mins = r2(sum(ad, d => Number(d.minPayment) || 0));
-  const pl = plan();
+  const budget = planBudget(), mins = r2(sum(ad, minOf));
+  const pl = plan(), strat = state.settings.strategy;
+  const startTotal = r2(sum(all, d => Math.max(Number(d.startBalance) || 0, Number(d.balance) || 0)));
+  const paidOff = r2(sum(all, d => Math.max(0, (Number(d.startBalance) || 0) - (Number(d.balance) || 0))));
+  const pct = startTotal > 0 ? paidOff / startTotal : 0;
 
-  out += `<div class="card"><div class="row between"><div><div class="muted small">Total owed</div><div class="hero-num num">${money(total, true)}</div></div>
-    <div class="right"><div class="muted small">Interest / month</div><div class="big-num num bad">${money(mi)}</div></div></div>`;
-  if (ad.length) {
-    out += pl.never
-      ? `<div class="banner warn" style="margin:12px 0 0">${neverText(budget)}</div>`
-      : `<p style="margin:12px 0 4px">Debt-free by <b>${fmtMonth(monthDate(pl.start, pl.months))}</b> <span class="muted">(${monthsText(pl.months)})</span></p><p class="small muted" style="margin:0">Total interest still to pay: <b class="bad">${money(pl.totalInterest, true)}</b></p>`;
-    if (!pl.never && pl.series.length > 1) {
-      const step = Math.max(1, Math.ceil(pl.series.length / 60));
-      const pts = pl.series.filter((_, i) => i % step === 0 || i === pl.series.length - 1).map(s => ({ x: fmtMonthShort(s.date), label: fmtMonth(s.date), y: s.total }));
-      out += lineChart('payoff', pts, 'Projected total debt over time');
-    }
-  } else out += `<p class="good">🎉 All debts cleared!</p>`;
+  // 1. where you are and where you're heading
+  out += `<div class="card hero-card">`;
+  if (!ad.length) out += `<h2 style="font-size:1.4rem">🎉 You're debt-free!</h2><p class="small">You paid off ${money(paidOff, true)}. Keep the cards at £0 and point those payments at savings instead.</p>`;
+  else if (pl.never) out += `<div class="muted small">Total owed</div><div class="hero-num num">${money(total, true)}</div><div class="banner warn" style="margin:10px 0 0">${neverText(budget)}</div>`;
+  else out += `<div class="muted small">Debt-free by</div><div class="hero-num">${fmtMonth(monthDate(pl.start, pl.months))}</div>
+      <div class="small">${monthsText(pl.months)} to go · ${money(total, true)} left · interest now ${money(mi, true)} a month</div>`;
+  if (paidOff > 0.5) out += `<div class="bar" style="margin-top:12px"><span style="width:${Math.min(100, pct * 100).toFixed(1)}%;background:var(--good)"></span></div><div class="tiny muted">${money(paidOff, true)} paid off since you started (${Math.round(pct * 100)}%)</div>`;
+  if (ad.length && !pl.never && pl.series.length > 1) {
+    const step = Math.max(1, Math.ceil(pl.series.length / 60));
+    out += lineChart('payoff', pl.series.filter((_, k) => k % step === 0 || k === pl.series.length - 1).map(x => ({ x: fmtMonthShort(x.date), label: fmtMonth(x.date), y: x.total })), 'Projected total debt over time');
+  }
   out += `</div>`;
+  if (!ad.length) return out + debtCardsHTML(pl) + debtHelpCard();
 
-  if (ad.length) {
-    out += `<div class="card"><h2>Payoff plan</h2>
-      <div class="seg"><button class="${state.settings.strategy !== 'snowball' ? 'on' : ''}" data-act="strategy" data-s="avalanche">Highest interest first</button><button class="${state.settings.strategy === 'snowball' ? 'on' : ''}" data-act="strategy" data-s="snowball">Smallest balance first</button></div>
-      <label class="field"><span>Total I can pay towards debts each month</span><input type="text" inputmode="decimal" value="${budget.toFixed(2)}" data-change="plan-budget"></label>
-      <p class="small muted" style="margin-top:-6px">Minimums add up to ${money(mins)}. ${state.settings.strategy === 'snowball' ? 'Anything above the minimums goes to the smallest balance first — quick wins.' : 'Anything above the minimums goes to the highest-interest debt first — cheapest overall.'}</p>`;
-    if (budget < mins - 0.005) out += `<div class="banner warn">⚠ That's less than your minimum payments (${money(mins)}).</div>`;
-    const extras = [25, 50, 100, 200].map(e => ({ e, s: plan(e) }));
-    if (!pl.never) {
-      out += `<h3>What if I paid a bit more?</h3><table class="data"><tr><th>Extra / month</th><th class="n">Debt-free</th><th class="n">Interest saved</th></tr>` +
-        extras.map(({ e, s }) => `<tr><td>+${money(e, true)}</td><td class="n">${fmtMonthYr(monthDate(s.start, s.months))} <span class="muted tiny">(${pl.months - s.months} mo sooner)</span></td><td class="n good">${money(pl.totalInterest - s.totalInterest, true)}</td></tr>`).join('') + `</table>`;
-    } else {
-      const opts = [36, 60, 120].map(m => ({ m, p: neededPayment(m) })).filter((x, i, a) => !i || x.p < a[i - 1].p);
-      out += `<h3>What it would take</h3><table class="data"><tr><th>Pay each month</th><th class="n">Debt-free</th></tr>${opts.map(x => { const sm = simulate(activeDebts(), x.p, state.settings.strategy); return `<tr class="tap" data-act="set-plan-budget" data-v="${x.p}"><td>${money(x.p, true)}</td><td class="n">${fmtMonthYr(monthDate(sm.start, sm.months))} <span class="muted tiny">(${monthsText(sm.months)})</span></td></tr>`; }).join('')}</table><p class="tiny muted">Tap one to use it as your plan.</p>`;
-    }
-    out += `</div>`;
+  // 2. this month: exactly what to pay
+  const m0 = todayISO().slice(0, 7);
+  out += `<div class="card"><div class="card-head"><h2>This month's payments</h2><span class="muted small">${money(budget, true)} in total</span></div>
+    <p class="tiny muted" style="margin-top:-6px">${strat === 'snowball' ? 'Minimums on everything, and the rest to the smallest balance.' : 'Minimums on everything, and the rest to the highest interest rate. That costs least overall.'}</p>
+    <ul class="list">${ad.map(d => ({ d, pay: (pl.per[d.id] || {}).first || 0, paid: paidThisMonth(d, m0) })).sort((a, b) => b.pay - a.pay).map(({ d, pay, paid }) => {
+      const min = minOf(d), extra = r2(pay - Math.min(min, pay));
+      return `<li data-act="debt-detail" data-id="${d.id}"><span class="emoji">${paid >= pay - 0.5 && pay > 0 ? '✅' : /car/i.test(d.name + ' ' + (d.type || '')) ? '🚗' : /loan|finance/i.test(d.type || '') ? '🏦' : '💳'}</span><div class="grow"><div class="title">${esc(d.name)}</div><div class="muted tiny">${extra > 0.5 ? `${money(min)} ${/loan|finance/i.test(d.type || '') ? 'usual payment' : 'minimum'} + <b>${money(extra)} extra</b>` : /loan|finance/i.test(d.type || '') ? 'Usual payment' : 'Minimum payment'}${d.payDay ? ` · due around the ${ordinal(d.payDay)}` : ''}${paid ? ` · <span class="good">${money(paid)} paid so far</span>` : ''}</div></div><div class="num"><b>${money(pay)}</b></div></li>`;
+    }).join('')}</ul>
+    ${budget < mins - 0.005 ? `<div class="banner warn small">⚠ Your plan (${money(budget)}) is less than the minimum payments (${money(mins)}). Missing minimums means fees and damage to your credit file.</div>` : ''}
+    <p class="tiny muted" style="margin-bottom:0">Ticks itself off when the payment shows up in a statement, or tap a debt to record it.</p></div>`;
+
+  // 3. the order to clear them
+  if (!pl.never) {
+    const order = ad.map(d => ({ d, m: (pl.per[d.id] || {}).month })).sort((a, b) => (a.m ?? 1e9) - (b.m ?? 1e9));
+    out += `<div class="card"><h2>The order to clear them</h2><ol class="steps road">${order.map((o, k) => {
+      const nxt = order[k + 1];
+      return `<li data-act="debt-detail" data-id="${o.d.id}"><span class="step-n">${k + 1}</span><div class="grow"><b>${esc(o.d.name)}</b> <span class="muted small">${money(o.d.balance, true)} at ${rateOn(o.d, todayISO())}%</span>
+        <div class="small">Cleared <b>${o.m != null ? fmtMonthYr(monthDate(pl.start, o.m)) : '—'}</b>${o.m != null ? ` <span class="muted">(${monthsText(o.m)})</span>` : ''}</div>
+        ${nxt ? `<div class="tiny muted">Then everything you were paying on it moves to ${esc(nxt.d.name)}.</div>` : ''}</div></li>`;
+    }).join('')}<li class="done"><span class="step-n">🎉</span><div class="grow"><b>Debt-free</b> · ${fmtMonth(monthDate(pl.start, pl.months))}<div class="tiny muted">${money(pl.totalInterest, true)} interest still to pay along the way</div></div></li></ol>
+      <div class="seg" style="margin:10px 0 0"><button class="${strat !== 'snowball' ? 'on' : ''}" data-act="strategy" data-s="avalanche">Highest interest first</button><button class="${strat === 'snowball' ? 'on' : ''}" data-act="strategy" data-s="snowball">Smallest balance first</button></div>
+      <p class="tiny muted" style="margin:6px 0 0">${(() => { const other = simulate(ad, budget, strat === 'snowball' ? 'avalanche' : 'snowball'); const d = r2(other.totalInterest - pl.totalInterest); return other.never ? '' : strat === 'snowball' ? `Highest interest first would cost ${money(-d, true)} ${d < 0 ? 'less' : 'more'} in interest. Smallest first gives quicker wins, which some people find keeps them going.` : `Smallest balance first would cost ${money(d, true)} more in interest, but clears a debt sooner, which some people find motivating.`; })()}</p></div>`;
   }
 
+  // 4. speed it up
+  const maxX = pl.never ? 1000 : Math.max(300, Math.ceil(Math.max(0, neededPayment(24) - budget) / 50) * 50);
+  out += `<div class="card"><h2>🚀 Get there faster</h2>
+    <label class="field"><span>Total I can pay towards debts each month (£)</span><input type="text" inputmode="decimal" value="${budget.toFixed(2)}" data-change="plan-budget"></label>
+    <p class="tiny muted" style="margin-top:-6px">Minimums add up to ${money(mins)}${debtsWithoutPayment().length ? ` (some debts have no payment set)` : ''}.</p>
+    <label class="field"><span>Try paying extra each month: <b id="xtraV">£0</b></span><input type="range" id="xtra" min="0" max="${Math.min(2000, Math.max(300, Math.round(maxX / 10) * 10))}" step="10" value="0"></label>
+    <label class="field"><span>And a one-off payment now, e.g. a bonus or tax refund (£)</span><input type="text" inputmode="decimal" id="lump" placeholder="0"></label>
+    <div id="boostOut" class="banner small">Move the slider to see how much sooner you'd be debt-free.</div>
+    <button class="btn primary block" id="boostApply" data-act="boost-apply" hidden>Make this my plan</button>
+    <h3>Pick a finish line</h3><table class="data"><tr><th>Debt-free in</th><th class="n">Pay each month</th></tr>${[24, 36, 60, 120].map(m => { const need = neededPayment(m); return need > budget + 4 || pl.never || pl.months > m ? `<tr class="tap" data-act="set-plan-budget" data-v="${need}"><td>${m / 12} years · ${fmtMonthYr(monthDate(pl.start, m))}</td><td class="n"><b>${money(need, true)}</b> <span class="link small">Use</span></td></tr>` : ''; }).join('') || `<tr><td colspan="2" class="muted small">You're already on course for under 2 years. Brilliant.</td></tr>`}</table>
+    ${extraIdeasHTML(pl)}</div>`;
+
+  // 5. cut the interest
+  out += interestIdeasHTML(pl, budget);
+
+  // 6. minimums only vs your plan
+  if (mins > 0 && budget > mins + 1) {
+    const mo = simulate(ad, mins, strat, { minsOnly: true });
+    out += `<div class="card"><h2>Why paying more than the minimum matters</h2><table class="data"><tr><th></th><th class="n">Debt-free</th><th class="n">Interest</th></tr>
+      <tr><td>Minimums only <span class="tiny muted">(${money(mins, true)} now, shrinking as balances fall)</span></td><td class="n">${mo.never ? '<span class="bad">Decades</span>' : `${fmtMonthYr(monthDate(mo.start, mo.months))}<div class="tiny muted">${monthsText(mo.months)}</div>`}</td><td class="n bad">${mo.never ? '—' : money(mo.totalInterest, true)}</td></tr>
+      <tr><td><b>Your plan</b> (${money(budget, true)}/mo)</td><td class="n"><b>${pl.never ? '—' : fmtMonthYr(monthDate(pl.start, pl.months))}</b>${pl.never ? '' : `<div class="tiny muted">${monthsText(pl.months)}</div>`}</td><td class="n">${pl.never ? '—' : money(pl.totalInterest, true)}</td></tr></table>
+      ${!mo.never && !pl.never && mo.totalInterest > pl.totalInterest ? `<p class="small good" style="margin-bottom:0">Your plan saves <b>${money(mo.totalInterest - pl.totalInterest, true)}</b> in interest and gets you there ${monthsText(mo.months - pl.months)} sooner.</p>` : ''}</div>`;
+  }
+
+  // 7. milestones
+  out += milestonesHTML(pl, startTotal, paidOff);
+  out += `<h2 class="section">Your debts</h2>` + debtCardsHTML(pl) + debtHelpCard();
+  return out;
+}
+function debtCardsHTML(pl) {
+  const all = state.debts; let out = '';
   const sorted = [...all].sort((a, b) => (b.balance > 0) - (a.balance > 0) || rateOn(b, todayISO()) - rateOn(a, todayISO()));
   out += sorted.map(d => {
     const per = pl.per[d.id], rate = rateOn(d, todayISO());
@@ -688,6 +738,79 @@ function viewDebts() {
   return out;
 }
 
+
+function paidThisMonth(d, m0) {
+  const inMonth = x => x.date && x.date.slice(0, 7) === m0;
+  const logged = sum(d.log.filter(l => l.kind === 'payment' && inMonth(l)), l => l.amount);
+  const key = merchantKey(d.name);
+  const fromBank = sum(state.txns.filter(t => t.catId === 'debtpay' && inMonth(t) && t.amount > 0 && (hasWords(`${t.desc || ''} ${t.note || ''}`, d.name) || (key && hasWords(t.desc || '', key)))), t => t.amount);
+  const onCard = sum(state.txns.filter(t => t.account === d.id && inMonth(t) && t.amount < 0 && t.catId !== 'interest'), t => -t.amount);
+  return r2(Math.max(logged, fromBank, onCard));
+}
+// ideas for finding extra money, from your own spending, each with what it would do for your debt-free date
+function extraIdeasHTML(pl) {
+  if (pl.never) return '';
+  const ideas = [], prev = [1, 2, 3].map(i => txnsIn(periodFor(-i), 'mine')).filter(t => t.length);
+  const avg = id => prev.length ? r2(sum(prev, tx => sum(tx.filter(t => t.catId === id), t => t.amount)) / prev.length) : 0;
+  const CUT = { eating: 'Eat out or get takeaways a bit less', shopping: 'Trim shopping', fun: 'Go out a bit less', subs: 'Cancel a subscription or two', cash: 'Take out less cash', gifts: 'Set a gifts limit' };
+  for (const [id, txt] of Object.entries(CUT)) { const a = avg(id); if (a >= 30) ideas.push({ icon: cat(id).emoji, text: `${txt}: you average ${money(a, true)} a month`, amount: Math.max(10, Math.round(a * 0.25 / 5) * 5), how: 'a quarter less' }); }
+  for (const b of state.bills) { const r = priceRise(b); if (r && !sharedAcc(b.accountId)) ideas.push({ icon: '📈', text: `Shop around for ${esc(b.name)}: it went up ${money(r.diff)}`, amount: Math.max(5, Math.round(r.diff)), how: 'getting back to the old price' }); }
+  const fees = prev.length ? r2(sum(prev, tx => sum(tx.filter(t => t.catId === 'interest' && !isDebtId(t.account)), t => t.amount)) / prev.length) : 0;
+  if (fees >= 5) ideas.push({ icon: '💸', text: `Avoid bank charges and overdraft interest: about ${money(fees, true)} a month lately`, amount: Math.round(fees), how: 'no more charges' });
+  if (!ideas.length) return prev.length ? '' : `<p class="tiny muted" style="margin-bottom:0">Add 2–3 months of bank statements and the app will suggest where extra money could come from.</p>`;
+  const rows = ideas.map(x => ({ ...x, s: plan(x.amount) })).filter(x => !x.s.never).sort((a, b) => b.amount - a.amount).slice(0, 5);
+  return `<h3>Where the extra could come from</h3><ul class="list">${rows.map(x => `<li data-act="boost-try" data-v="${x.amount}"><span class="emoji">${x.icon}</span><div class="grow"><div class="small">${x.text}</div><div class="tiny muted">${money(x.amount, true)} a month (${x.how}) → <b class="good">${monthsText(Math.max(0, pl.months - x.s.months))} sooner, ${money(pl.totalInterest - x.s.totalInterest, true)} less interest</b></div></div><span class="link small">Try</span></li>`).join('')}</ul>`;
+}
+// cheaper ways to owe the same money: 0% balance transfers, promos ending, one consolidation loan
+function interestIdeasHTML(pl, budget) {
+  const ad = activeDebts(), today = todayISO(), out = [];
+  for (const d of ad) if (d.promoEnd && d.promoEnd >= today && d.promoEnd <= addDaysISO(today, 150) && Number(d.apr) > rateOn(d, today)) {
+    const months = Math.max(1, Math.round(daysBetween(today, d.promoEnd) / 30.4));
+    out.push(`<li><span class="emoji">⏰</span><div class="grow small"><b>${esc(d.name)}</b>'s ${rateOn(d, today)}% deal ends ${fmtDay(d.promoEnd)}, then it goes up to <b class="bad">${d.apr}%</b>. To clear it first, pay about <b>${money(d.balance / months, true)} a month</b>, or move what's left to another 0% deal before then.</div></li>`);
+  }
+  if (!pl.never) for (const d of ad) {
+    const rate = rateOn(d, today);
+    if (!/card|store|overdraft/i.test(d.type || 'card') || rate < 15 || d.balance < 300) continue;
+    const moved = ad.map(x => x.id === d.id ? { ...x, balance: r2(x.balance * 1.03), promoApr: 0, promoEnd: iso(new Date(new Date().getFullYear(), new Date().getMonth() + 24, new Date().getDate())) } : x);
+    const s = simulate(moved, budget, state.settings.strategy), save = r2(pl.totalInterest - s.totalInterest);
+    if (!s.never && save > 50) out.push(`<li><span class="emoji">🔄</span><div class="grow small">Moving <b>${esc(d.name)}</b> (${money(d.balance, true)} at ${rate}%) to a <b>0% balance transfer card</b> could save about <b class="good">${money(save, true)}</b> in interest${s.months < pl.months ? ` and clear everything ${monthsText(pl.months - s.months)} sooner` : ''}. <span class="tiny muted">Assumes 0% for 24 months and a 3% fee. Check you're likely to be accepted with an eligibility checker first; it won't affect your credit score.</span></div></li>`);
+  }
+  const avgRate = sum(ad, d => d.balance * rateOn(d, today)) / Math.max(1, sum(ad, d => d.balance));
+  return `<div class="card"><h2>✂️ Cut the interest</h2>
+    ${out.length ? `<ul class="list">${out.join('')}</ul>` : `<p class="small muted" style="margin-top:0">${avgRate >= 15 ? 'Add each card’s interest rate to see if a 0% balance transfer could save you money.' : 'Nothing obvious to switch right now.'}</p>`}
+    <h3>Could one cheaper loan help?</h3>
+    <p class="tiny muted" style="margin-top:-4px">Your debts average about ${avgRate.toFixed(1)}% interest. A consolidation loan only helps if its rate is lower, and only if the cards then stay at £0.</p>
+    <div class="field-row"><label class="field"><span>Loan rate (APR %)</span><input type="text" inputmode="decimal" id="clRate" value="${avgRate > 12 ? '11.9' : Math.max(5, avgRate - 3).toFixed(1)}"></label><label class="field"><span>Over (years)</span><input type="text" inputmode="numeric" id="clYears" value="${pl.never ? 5 : Math.max(1, Math.min(7, Math.round(pl.months / 12)))}"></label></div>
+    <div id="clOut" class="banner small">${consolidationText()}</div></div>`;
+}
+function consolidationText() {
+  const ad = activeDebts(), P = r2(sum(ad, d => d.balance)); if (!P) return '';
+  const rate = parseMoney(($('#clRate') || {}).value || '11.9'), yrs = Math.max(1, Math.min(10, parseInt(($('#clYears') || {}).value || '5', 10) || 5)), n = yrs * 12;
+  const rm = (rate || 0) / 100 / 12, pay = rm ? P * rm / (1 - Math.pow(1 + rm, -n)) : P / n, interest = r2(pay * n - P);
+  const pl = plan();
+  return `One loan of ${money(P, true)} at ${rate}% over ${yrs} year${yrs > 1 ? 's' : ''}: <b>${money(pay, true)} a month</b>, ${money(interest, true)} interest in total.` +
+    (pl.never ? '' : ` Your current plan: ${money(planBudget(), true)} a month, ${money(pl.totalInterest, true)} interest, debt-free ${fmtMonthYr(monthDate(pl.start, pl.months))}. ${interest < pl.totalInterest - 50 ? `<b class="good">The loan would cost about ${money(pl.totalInterest - interest, true)} less</b>, if you can get that rate.` : 'The loan would not save you money at that rate.'}`);
+}
+function milestonesHTML(pl, startTotal, paidOff) {
+  if (!startTotal) return '';
+  const when = frac => { if (paidOff >= startTotal * frac - 0.5) return 'done'; if (pl.never) return null; const target = startTotal * (1 - frac); const k = pl.series.findIndex(x => x.total <= target + 0.5); return k >= 0 ? monthDate(pl.start, k) : null; };
+  const firstClear = state.debts.some(d => d.startBalance > 0 && d.balance <= 0.005) ? 'done' : (() => { const ms = Object.values(pl.per).map(x => x.month).filter(x => x != null); return ms.length ? monthDate(pl.start, Math.min(...ms)) : null; })();
+  const items = [['First debt cleared', firstClear], ['£1,000 paid off', paidOff >= 1000 ? 'done' : when(Math.min(1, 1000 / startTotal))], ['A quarter paid off', when(0.25)], ['Halfway there', when(0.5)], ['Three quarters', when(0.75)], ['Debt-free', when(1)]];
+  return `<div class="card"><h2>🏁 Milestones</h2><ul class="list">${items.map(([t, w]) => `<li style="cursor:default"><span class="emoji">${w === 'done' ? '✅' : '⬜'}</span><div class="grow">${t}</div><div class="small ${w === 'done' ? 'good' : 'muted'}">${w === 'done' ? 'Done!' : w ? fmtMonthYr(w) : '—'}</div></li>`).join('')}</ul></div>`;
+}
+function debtHelpCard() {
+  return `<div class="card"><h2>Free, confidential help</h2><p class="small muted" style="margin-top:0">If the payments feel like too much, these charities can help for free, e.g. by talking to lenders or arranging lower payments. Never pay a company for debt advice.</p>
+    <ul class="small" style="margin:0;padding-left:18px"><li><a href="https://www.stepchange.org" target="_blank" rel="noopener">StepChange</a></li><li><a href="https://nationaldebtline.org" target="_blank" rel="noopener">National Debtline</a></li><li><a href="https://www.citizensadvice.org.uk/debt-and-money/" target="_blank" rel="noopener">Citizens Advice</a></li><li><a href="https://www.moneyhelper.org.uk/en/money-troubles" target="_blank" rel="noopener">MoneyHelper</a> (government-backed)</li></ul></div>`;
+}
+function updateBoost() {
+  const x = Number(($('#xtra') || {}).value || 0), lump = r2(parseMoney(($('#lump') || {}).value || '')) || 0, out = $('#boostOut'); if (!out) return;
+  $('#xtraV').textContent = money(x, true);
+  const ad = activeDebts(), pl = plan(), s = simulate(ad, planBudget() + x, state.settings.strategy, { lump });
+  $('#boostApply').hidden = !(x > 0);
+  if (!x && !lump) { out.textContent = 'Move the slider to see how much sooner you’d be debt-free.'; return; }
+  if (s.never) { out.innerHTML = `Still not enough to beat the interest. About <b>${money(neededPayment(60), true)} a month</b> in total would clear it in 5 years.`; return; }
+  out.innerHTML = `Debt-free <b>${fmtMonth(monthDate(s.start, s.months))}</b>` + (pl.never ? '' : ` · <b class="good">${monthsText(Math.max(0, pl.months - s.months))} sooner</b>, <b class="good">${money(pl.totalInterest - s.totalInterest, true)} less interest</b>`) + (lump ? `<div class="tiny muted">Make the ${money(lump, true)} payment, then record it on that debt.</div>` : '');
+}
 // "mine" = paid into / out of your own accounts; shared accounts (joint) are summed separately
 const sharedAcc = id => isShared(state.accounts.find(a => a.id === id));
 const myIncomes = () => state.incomes.filter(i => !sharedAcc(i.accountId));
@@ -2515,6 +2638,8 @@ const actions = {
   'debt-stmt': el => debtStmtSheet(el.dataset.id),
   'save-stmt': el => saveStmt(el.dataset.id),
   strategy: el => { state.settings.strategy = el.dataset.s; save(); render(); },
+  'boost-apply': () => { const x = Number(($('#xtra') || {}).value || 0); if (!x) return; state.settings.planBudget = r2(planBudget() + x); save(); render(); toast(`Plan set to ${money(planBudget(), true)} a month ✓`); },
+  'boost-try': el => { const r = $('#xtra'); if (!r) return; r.value = Math.min(Number(r.max), Number(el.dataset.v)); updateBoost(); r.scrollIntoView({ block: 'center', behavior: 'smooth' }); },
   'cat-form': el => catForm(el.dataset.id),
   'save-cat': el => {
     const id = el.dataset.id, name = $('#cName').value.trim(); if (!name) return toast('Give it a name');
@@ -2614,6 +2739,8 @@ document.addEventListener('change', e => {
 });
 let searchTimer;
 document.addEventListener('input', e => {
+  if (e.target.id === 'xtra' || e.target.id === 'lump') updateBoost();
+  if (e.target.id === 'clRate' || e.target.id === 'clYears') { const o = $('#clOut'); if (o) o.innerHTML = consolidationText(); }
   if (e.target.dataset.input === 'search') {
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { ui.search = e.target.value; render(); const s = $('[data-input=search]'); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }, 250);

@@ -13,6 +13,7 @@ Four tabs and a big **+** in the middle:
 - **Activity**: add statements, where your money went this month (tap a category to filter), the last 6 months and every transaction.
 - **Plan**: a typical month (money in, bills, debt payments, savings, what's left), your income and where it goes (e.g. Child Benefit → Kids savings), bills and regular moves between accounts, and spending limits.
 - **Money**: what you have and what you owe, each account (with a 60-day "will we run low?" forecast), and your cards and loans with your debt-free date and payoff plan.
+- **Paying off debts** (Money → your debts total): your debt-free date and countdown, how much you've paid off so far, exactly what to pay on each debt this month (ticks itself off when payments show up), the order they'll clear in, a slider and one-off payment box to see how much sooner extra money gets you there, a "pick a finish line" table, ideas for where extra money could come from (from your own spending), ways to cut the interest (0% balance transfers, promo deals ending, a consolidation loan calculator), a minimums-only comparison, milestones, and free debt charities. All figures are estimates.
 
 **Adding statements** (PDF or CSV, several at once): it works out which account each one belongs to (you confirm the first time), sorts the spending, skips duplicates, sets the balance and logs card interest.
 Afterwards it shows what it **found**: salary, Child Benefit, bills and regular transfers. Tick the right ones and they go into your plan.

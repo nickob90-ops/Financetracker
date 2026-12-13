@@ -298,3 +298,6 @@ label.btn { text-align: center; }
 .steps li.now .step-n { background: var(--accent); color: #fff; }
 .steps li.done { color: var(--text-2); }
 .steps li.done .step-n { background: var(--good, #2e9d5b); color: #fff; }
+input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
+.steps.road li { cursor: pointer; }
+.steps.road li.done { cursor: default; }
