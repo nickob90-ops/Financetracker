@@ -19,6 +19,10 @@ Afterwards it shows what it **found**: salary, Child Benefit, bills and regular 
 Made a mistake? **⚙ Settings → Statements you've added → Undo** removes that statement's transactions so you can add it again.
 PDFs are read on the phone itself; nothing is uploaded. Scanned (photo) statements can't be read; use the bank's CSV download for those.
 
+**Getting set up:** Home shows a checklist (add statements, joint account, cards, check what was found, today's balances, paper bills, money set aside) that ticks itself off. Hide it with "Hide this list"; bring it back from Settings.
+
+**Sharing into the app:** once installed, Finance Tracker ("Finances") appears in Android's Share menu. Share a statement, bill PDF, CSV or photo from a banking app, Downloads or email and it goes straight in.
+
 **Joint and shared accounts:** a joint account is marked as shared (change it under Money → the account → Edit account). Its bills, income and low-balance warnings are tracked, but its balance and spending aren't counted as your money: not in "You have", "safe to spend", your budgets or your typical month. Plan shows a separate typical month for it, so you can see whether what's paid in covers its bills. Activity has a switch for My money / the shared account / Both.
 
 **Pots (money set aside):** open an account and tap "Set money aside" to keep track of money in it that belongs to something or someone, e.g. a child's money. A pot can top itself up from an income such as Child Benefit, and a transaction can be marked as "Paid from" the pot. Money in pots is taken off what's free to use, and you're warned before bills would eat into it.

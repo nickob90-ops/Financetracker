@@ -363,14 +363,7 @@ function viewHome() {
   const spent = sumKind(tx, 'spend'), budget = totalBudget();
   let out = '';
   const empty = !state.txns.length && !state.debts.length && !state.bills.length && !state.incomes.length && !state.accounts.some(a => a.anchor);
-  if (empty) {
-    return `<div class="card hero-card"><h2 style="font-size:1.25rem">Let's get you set up 👋</h2>
-      <p class="small" style="margin-top:0">The quickest way: add your latest bank, joint account and credit card statements (PDF or CSV). The app works out your accounts, balances, bills, income and card interest from them. You just check it's right.</p>
-      <button class="btn primary block" data-act="go-import">Add your statements</button>
-      <button class="btn block" style="margin-top:8px" data-act="tab" data-tab="money">I'll type things in myself</button>
-      <p class="tiny muted" style="margin-bottom:0">Everything stays on this phone. Statements are read here and never uploaded.</p></div>
-      <div class="card"><h2>Then, day to day</h2><p class="small muted" style="margin:0">Tap the <b>+</b> at the bottom whenever you spend something. Add new statements every week or month to keep everything up to date.</p></div>`;
-  }
+  if (empty) return setupCard(true) + `<div class="card"><h2>Then, day to day</h2><p class="small muted" style="margin:0">Tap the <b>+</b> at the bottom whenever you spend something, or share new statements to the app every week or month.</p></div>`;
 
   // 1. The one number that matters
   const sts = safeToSpend();
@@ -395,6 +388,7 @@ function viewHome() {
   }
   out += `</div>`;
 
+  out += setupCard(false);
   // 2. Things that need you
   const needs = needsYou();
   if (needs.length) {
@@ -434,6 +428,44 @@ function comingUp(days) {
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/* ---------- getting set up: one checklist on Home that ticks itself off ---------- */
+function setupSteps() {
+  const skip = state.settings.setupSkip || {};
+  const imported = id => state.txns.some(t => t.account === id && t.source === 'import');
+  const own = state.accounts.filter(a => !isShared(a)), shared = state.accounts.filter(isShared);
+  const noRate = activeDebts().find(d => !Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO()));
+  const steps = [
+    { k: 'own', title: 'Add your bank statements', why: 'Download them from your banking app or website (PDF or CSV) and pick them all at once: your account, the joint account and any cards. Or share them to this app from the banking app.', done: own.some(a => imported(a.id)), act: 'go-import', btn: 'Add statements' },
+    { k: 'joint', title: 'Add the joint account', why: "Its bills and warnings are tracked, but it isn't counted as your money.", done: shared.some(a => imported(a.id)), act: 'go-import', btn: 'Add its statement', skip: "I don't have one" },
+    { k: 'cards', title: 'Add credit cards and loans', why: 'A card statement brings in the balance, interest and minimum payment. Loans can be typed in.', done: state.debts.length > 0, act: 'go-import', btn: 'Add a card statement', alt: ['debt-form', 'Type one in'], skip: "I don't have any" },
+    { k: 'found', title: 'Check the bills and income it found', why: 'Untick anything that looks wrong. The rest goes into your plan.', done: state.bills.length > 0 && state.incomes.length > 0, act: 'setup-found', btn: 'Check them' },
+    { k: 'bal', title: "Check today's balances", why: 'One screen with every account. Make each one match your banking app.', done: !!state.settings.balChecked && state.accounts.every(a => a.anchor), act: 'setup-balances', btn: 'Check balances' },
+    ...(state.debts.length ? [{ k: 'rates', title: 'Add card interest rates', why: "They're on each statement, usually near the end, as a % APR.", done: !noRate, act: 'debt-form', id: noRate ? noRate.id : '', btn: 'Add the rate' }] : []),
+    { k: 'paper', title: "Add bills that aren't in statements", why: 'e.g. yearly insurance or a council tax bill. Upload the PDF or a photo.', done: state.bills.some(b => b.info), act: 'setup-paper', btn: 'Upload a bill', skip: 'Not now' },
+    { k: 'pots', title: 'Set money aside (optional)', why: "e.g. a child's money kept in the joint account, topped up by Child Benefit.", done: (state.pots || []).length > 0, act: 'pot-form', btn: 'Set money aside', skip: 'Not needed' },
+  ];
+  return steps.map(x => ({ ...x, skipped: !x.done && !!skip[x.k] }));
+}
+function setupCard(intro) {
+  const steps = setupSteps(), done = steps.filter(x => x.done || x.skipped).length;
+  if (done === steps.length || state.settings.setupHidden) return '';
+  const next = steps.find(x => !x.done && !x.skipped);
+  return `<div class="card setup"><div class="card-head"><h2>${intro ? "Let's get you set up 👋" : 'Finish setting up'}</h2><span class="muted small">${done} of ${steps.length}</span></div>
+    ${intro ? '<p class="small muted" style="margin-top:0">About 10 minutes. Each step ticks itself off. Everything stays on this phone.</p>' : ''}
+    <div class="bar"><span style="width:${Math.round(done / steps.length * 100)}%"></span></div>
+    <ol class="steps">${steps.map((x, i) => x === next
+      ? `<li class="now"><span class="step-n">${i + 1}</span><div class="grow"><b>${x.title}</b><p class="small muted" style="margin:2px 0 8px">${x.why}</p>
+          <div class="btn-row"><button class="btn primary small" data-act="${x.act}" data-id="${x.id || ''}">${x.btn}</button>${x.alt ? `<button class="btn small" data-act="${x.alt[0]}">${x.alt[1]}</button>` : ''}</div>
+          ${x.skip ? `<button class="link small" data-act="setup-skip" data-k="${x.k}">${x.skip}</button>` : ''}</div></li>`
+      : `<li class="${x.done || x.skipped ? 'done' : ''}" data-act="${x.done || x.skipped ? '' : x.act}" data-id="${x.id || ''}"><span class="step-n">${x.done ? '✓' : x.skipped ? '–' : i + 1}</span><div class="grow">${x.title}${x.skipped ? ' <span class="tiny muted">(skipped)</span>' : ''}</div></li>`).join('')}</ol>
+    ${intro ? '<button class="link small" data-act="tab" data-tab="money">I\'d rather type things in myself</button>' : '<button class="link small" data-act="setup-hide">Hide this list</button>'}</div>`;
+}
+function balancesSheet() {
+  const list = [...state.accounts.filter(a => !isShared(a)), ...state.accounts.filter(isShared)];
+  openSheet(`<h2>Today's balances</h2><p class="small muted" style="margin-top:0">Check each one against your banking app${state.debts.length ? ' (cards are updated from their statements)' : ''}.</p>
+    ${list.map(a => `<label class="field"><span>${ACC_EMOJI[a.type] || '🏦'} ${esc(a.name)}${a.anchor ? ` <span class="tiny muted">· from ${a.anchor.date === todayISO() ? 'today' : fmtDay(a.anchor.date)}</span>` : ''}</span><input type="text" inputmode="decimal" data-bal="${a.id}" value="${a.anchor ? balanceOf(a).toFixed(2) : ''}" placeholder="0.00"></label>`).join('')}
+    <button class="btn primary block" data-act="save-balances">These are right</button>`);
+}
 function needsYou() {
   const out = [];
   for (const { t, inc } of pendingAllocs()) {
@@ -673,6 +705,7 @@ function viewMore() {
       <p class="tiny muted">Undo removes that statement's transactions, e.g. if it went into the wrong account. You can then add it again.</p>` : '<p class="small muted" style="margin-top:0">None yet.</p>'}
     <button class="btn primary block" data-act="go-import">＋ Add statements</button>
     <button class="btn block" style="margin-top:8px" data-act="tab" data-tab="rules">Category rules (${state.rules.length})</button></div>
+    ${state.settings.setupHidden && setupSteps().some(x => !x.done && !x.skipped) ? '<button class="btn block" style="margin-bottom:14px" data-act="setup-show">Show the setup checklist on Home</button>' : ''}
   <div class="card"><h2>Passcode</h2><p class="small muted" style="margin-top:0">${cryptoKey ? '🔒 On. Your data is encrypted and needs your passcode to open.' : 'Off. Anyone who can open your phone can open the app.'}</p>
     <button class="btn block ${cryptoKey ? '' : 'primary'}" data-act="security">${cryptoKey ? 'Passcode settings' : 'Set a passcode'}</button></div>
   <div class="card"><h2>Backup</h2><p class="small muted" style="margin-top:0">Your data lives only on this phone. If you clear Chrome's data or lose the phone, it's gone, so save a backup now and then (e.g. to Google Drive).</p>
@@ -1094,12 +1127,14 @@ async function handleBillFiles(files, keepQueue) {
     } catch (e) { console.error(e); toast(/load|fetch|network/i.test(String(e)) ? 'The text reader needs the internet the first time. Try again when you’re online.' : `Couldn't read ${f.name}`); }
   }
   if (usedOcr) stopOcr();
-  if (ui.billQueue.length) nextBillSheet(); else if ($('#ocrMsg')) closeSheet();
+  if (ui.billQueue.length || ui.foundAfterBills) nextBillSheet(); else if ($('#ocrMsg')) closeSheet();
 }
 function nextBillSheet() {
   const info = (ui.billQueue || []).shift();
   $('#toast').classList.remove('show');
-  if (info) billPdfSheet(info); else closeSheet();
+  if (info) return billPdfSheet(info);
+  closeSheet();
+  if (ui.foundAfterBills) { ui.foundAfterBills = false; if (detectRecurring().length + detectIncome().length + detectTransfers().length) setTimeout(foundSheet, 300); }
 }
 function existingBillFor(info) {
   return state.bills.find(b => !b.toAccount && ((info.match && hasWords(`${b.name} ${(b.match || '').replace(/\|/g, ' ')}`, info.match)) || (info.supplier && hasWords(b.name, info.supplier)) || (info.kind === 'council' && /council/i.test(b.name))));
@@ -1158,7 +1193,7 @@ function saveBillPdf() {
   if (b) { Object.assign(b, fields); if (info.match) b.match = [...new Set([...(b.match || '').split('|'), ...info.match.split('|')].filter(Boolean))].join('|'); }
   else state.bills.push({ id: uid(), catId: k[1], match: info.match || '', ...fields });
   save(); render(); toast(b ? `${name} updated ✓` : `${name} added ✓`);
-  if ((ui.billQueue || []).length) nextBillSheet(); else closeSheet();
+  nextBillSheet();
 }
 
 /* ---------- CSV import ---------- */
@@ -1557,6 +1592,7 @@ function viewImport() {
   if (imp.step === 'pick') {
     return `<div class="card"><h2>Choose your statements</h2>
       <p class="small muted" style="margin-top:0">PDF or CSV, and as many as you like in one go (your account, the joint account, cards…). They're read on this phone and never uploaded anywhere.</p>
+      <p class="tiny muted">Tip: in your banking app, Downloads or email, tap <b>Share</b> on a statement, bill or photo and choose <b>Finances</b> to add it straight away.</p>
       <label class="btn primary block" for="impFile">Choose statement files</label><input type="file" id="impFile" accept=".pdf,.csv,application/pdf,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain,image/*" multiple hidden>
       <p class="tiny muted">The first time, it asks which account each statement belongs to. After that it recognises them by the sort code, account number or card number.</p>
       <details><summary class="small muted">Tips</summary><div class="small muted">
@@ -1700,6 +1736,7 @@ function finishImports() {
   ui.imp = null; ui.tab = 'home'; ui.offset = 0; render(); window.scrollTo(0, 0);
   const n = sum(res, r => r.n || 0), intT = r2(sum(res, r => r.interest || 0));
   if (res.length || !pictures.length) toast(res.length ? `Imported ${n} transaction${n === 1 ? '' : 's'}${res.length > 1 ? ` from ${res.length} statements` : ''}${intT ? ` · ${money(intT)} interest & fees` : ''}` : 'Nothing imported');
+  ui.foundAfterBills = res.some(r => r.n) && (pictures.length > 0 || (ui.billQueue || []).length > 0);
   if (pictures.length) setTimeout(() => handleBillFiles(pictures, true), 500);
   else if ((ui.billQueue || []).length) setTimeout(nextBillSheet, 500);
   else if (res.some(r => r.n) && detectRecurring().length + detectIncome().length + detectTransfers().length) setTimeout(foundSheet, 500);
@@ -2382,6 +2419,13 @@ const actions = {
   },
   'del-cat': el => { const id = el.dataset.id; if (!confirm('Delete this category?')) return; state.txns.forEach(t => { if (t.catId === id) t.catId = 'other'; }); state.rules = state.rules.filter(r => r.catId !== id); state.categories = state.categories.filter(c => c.id !== id); save(); closeSheet(); render(); },
   'go-import': () => { ui.imp = { step: 'pick' }; setTab('import'); },
+  'setup-skip': el => { state.settings.setupSkip = { ...(state.settings.setupSkip || {}), [el.dataset.k]: true }; save(); render(); },
+  'setup-show': () => { state.settings.setupHidden = false; save(); setTab('home'); },
+  'setup-hide': () => { state.settings.setupHidden = true; save(); render(); toast('Hidden. Everything is still in Plan and Money.'); },
+  'setup-found': () => { if (detectRecurring().length + detectIncome().length + detectTransfers().length) foundSheet(); else { setTab('plan'); toast('Nothing new found in your statements. Add bills and income here.'); } },
+  'setup-balances': balancesSheet,
+  'save-balances': () => { $$('[data-bal]', $('#sheet')).forEach(inp => { const a = acct(inp.dataset.bal), raw = inp.value.trim(), v = r2(parseMoney(raw)); if (a && raw && isFinite(v) && (!a.anchor || Math.abs(v - balanceOf(a)) > 0.004 || a.anchor.date !== todayISO())) a.anchor = { amount: v, date: todayISO(), at: Date.now() }; }); state.settings.balChecked = true; save(); closeSheet(); render(); toast('Balances saved ✓'); },
+  'setup-paper': () => { setTab('plan'); const f = $('#billFile'); if (f) f.click(); },
   'imp-assign': assignImportAccount,
   'imp-skip': () => { ui.imp.results.push({ name: ui.imp.fileName, n: 0, skipped: true }); nextImportFile(); },
   'imp-to-assign': () => { ui.imp.step = 'assign'; ui.imp.guess = ui.imp.account; render(); window.scrollTo(0, 0); },
@@ -2543,7 +2587,7 @@ async function tryUnlock() {
     state = migrate(data);
     $('#lock').hidden = true; lockEntry = '';
     render();
-    if (pendingAdd) { pendingAdd = false; quickAdd(); }
+    afterOpen();
   } catch (e) {
     lockFails++; lockEntry = ''; updateDots();
     const dots = $('#lockDots'); dots.classList.remove('shake'); void dots.offsetWidth; dots.classList.add('shake');
@@ -2627,6 +2671,21 @@ if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.ser
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 
 let pendingAdd = !!new URLSearchParams(location.search).get('add');
-if (pendingAdd) history.replaceState(null, '', location.pathname);
+let pendingShare = new URLSearchParams(location.search).has('shared');
+if (pendingAdd || pendingShare) history.replaceState(null, '', location.pathname);
+// files shared from another app (banking app, Downloads, email): statements, bills and photos all go through "Add statements",
+// which sends bills and photos on to the bill reader
+async function takeSharedFiles() {
+  pendingShare = false;
+  try {
+    const cache = await caches.open('finance-tracker-shared'), files = [];
+    for (const k of await cache.keys()) { const r = await cache.match(k); const b = await r.blob(); files.push(new File([b], decodeURIComponent(r.headers.get('x-name') || 'shared'), { type: r.headers.get('content-type') || b.type })); await cache.delete(k); }
+    if (!files.length) return toast("Nothing came through. Try sharing the file again.");
+    const ok = files.filter(f => isPdfFile(f) || isImageFile(f) || /\.(csv|txt)$/i.test(f.name) || /csv|text\/plain|ms-excel/i.test(f.type));
+    if (!ok.length) return toast("That kind of file can't be read. Share a PDF, CSV or photo.");
+    ui.imp = { step: 'pick' }; setTab('import'); handleImportFiles(ok);
+  } catch (e) { toast("Couldn't open the shared file"); }
+}
+function afterOpen() { if (pendingShare) takeSharedFiles(); else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
 if (localStorage.getItem(ENC)) showLock();
-else { render(); if (pendingAdd) { pendingAdd = false; quickAdd(); } }
+else { render(); afterOpen(); }

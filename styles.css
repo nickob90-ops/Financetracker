@@ -290,3 +290,11 @@ table.data tr.tap td { cursor: pointer; }
 .facts li { margin: 4px 0; }
 label.btn { text-align: center; }
 .pot-chip { display: inline-block; background: var(--surface-2); border-radius: 999px; padding: 2px 10px; margin: 0 4px 4px 0; font-size: 0.85rem; }
+.steps { list-style: none; margin: 10px 0 6px; padding: 0; }
+.steps li { display: flex; gap: 12px; align-items: flex-start; padding: 9px 0; border-top: 1px solid var(--border, rgba(127,127,127,.18)); }
+.steps li:first-child { border-top: 0; }
+.steps li[data-act]:not([data-act=""]) { cursor: pointer; }
+.steps .step-n { flex: none; width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; font-size: 0.8rem; font-weight: 700; background: var(--surface-2); color: var(--text-2); }
+.steps li.now .step-n { background: var(--accent); color: #fff; }
+.steps li.done { color: var(--text-2); }
+.steps li.done .step-n { background: var(--good, #2e9d5b); color: #fff; }
