@@ -593,7 +593,7 @@ function debtForm(id) {
     <div class="field-row"><label class="field"><span>Promo rate (%)</span><input type="text" inputmode="decimal" id="dPApr" value="${d.promoApr != null ? d.promoApr : '0'}"></label>
     <label class="field"><span>Promo ends</span><input type="date" id="dPEnd" value="${d.promoEnd || ''}"></label></div></details>
     <button class="btn primary block" data-act="save-debt" data-id="${id || ''}">Save</button>
-    ${id ? `<button class="btn danger block" data-act="del-debt" data-id="${id}">Delete debt</button>` : ''}`);
+    ${id ? `<button class="btn danger block" data-act="del-debt" data-id="${id}">Delete or merge</button>` : ''}`);
 }
 function saveDebt(id) {
   const name = $('#dName').value.trim(), bal = r2(parseMoney($('#dBal').value)), apr = parseMoney($('#dApr').value);
@@ -731,6 +731,50 @@ function guessMapping(header, rows) {
   if (desc < 0) desc = header.findIndex((_, j) => !used.has(j) && rows.slice(0, 5).some(r => r[j] && parseAmount(r[j]) === null && !parseDate(r[j])));
   return { date, desc, amount, debit, credit, balance };
 }
+/* ---------- deleting or merging an account / card ---------- */
+const placeName = id => (acct(id) || state.debts.find(d => d.id === id) || {}).name || 'this';
+function removeSheet(id) {
+  const isDebt = !acct(id), name = placeName(id);
+  const n = state.txns.filter(t => t.account === id || t.toAccount === id).length;
+  if (!isDebt && state.accounts.length < 2) return toast('You need at least one bank account');
+  const others = state.accounts.filter(a => a.id !== id).map(a => `<option value="${a.id}">${ACC_EMOJI[a.type] || '🏦'} ${esc(a.name)}</option>`).join('');
+  const cards = state.debts.filter(d => d.id !== id).map(d => `<option value="${d.id}">💳 ${esc(d.name)}</option>`).join('');
+  openSheet(`<h2>Delete ${esc(name)}</h2>
+    ${n ? `<p class="small">It has <b>${n}</b> transaction${n === 1 ? '' : 's'}. If it's really one of your other accounts (e.g. it was named wrongly), move them there. Otherwise delete them.</p>
+    <label class="field"><span>Its transactions</span><select id="rmTo"><option value="">Choose…</option><optgroup label="Move them to">${others}${cards}</optgroup><option value="__del">Delete them too</option></select></label>
+    <p class="tiny muted" style="margin-top:-6px">Moving them also teaches the app that this statement belongs to that account next time.</p>`
+    : `<p class="small muted">It has no transactions.</p>`}
+    ${isDebt ? `<p class="tiny muted">Its logged statements and payoff plan are removed.</p>` : ''}
+    <button class="btn danger block" data-act="rm-go" data-id="${id}">Delete ${esc(name)}</button>`);
+}
+function removePlace(id, to) {
+  const isDebt = !acct(id);
+  if (to === '__del') {
+    state.txns = state.txns.filter(t => {
+      if (t.account === id && t.toAccount && t.toAccount !== id) { t.account = t.toAccount; t.amount = -t.amount; delete t.toAccount; return true; } // keep the other side
+      if (t.account === id) return false;
+      if (t.toAccount === id) delete t.toAccount; // money that left another account stays as money out
+      return true;
+    });
+  } else if (to) {
+    state.txns = state.txns.filter(t => {
+      if (t.account === id) t.account = to;
+      if (t.toAccount === id) t.toAccount = to;
+      return t.account !== t.toAccount; // a move between the two merged accounts no longer means anything
+    });
+    const target = acct(to) || state.debts.find(d => d.id === to), src = acct(id) || state.debts.find(d => d.id === id);
+    if (target && src && src.ids) target.ids = [...new Set([...(target.ids || []), ...src.ids])];
+  }
+  const fallback = to && to !== '__del' && acct(to) ? to : (state.accounts.find(a => a.id !== id) || {}).id;
+  for (const b of state.bills) if (b.accountId === id) b.accountId = fallback;
+  for (const inc of state.incomes) { if (inc.accountId === id) inc.accountId = fallback; inc.alloc = (inc.alloc || []).filter(a => a.to !== id); }
+  for (const d of state.debts) if (d.accountId === id) d.accountId = fallback;
+  if (isDebt) state.debts = state.debts.filter(d => d.id !== id);
+  else state.accounts = state.accounts.filter(a => a.id !== id);
+  if (state.settings.defaultAccount === id) state.settings.defaultAccount = state.accounts[0].id;
+  if (ui.filterAcc === id) ui.filterAcc = '';
+}
+
 /* ---------- PDF statements (read on the phone with pdf.js) ---------- */
 let pdfjsLib = null;
 async function loadPdfJs() {
@@ -791,7 +835,7 @@ const COLS = {
   bal: /balance/i,
   amt: /^amount|amount\s?\(|^value|^£$|transaction amount/i,
 };
-const BANKS = ['Barclaycard', 'Barclays', 'Lloyds', 'Halifax', 'Bank of Scotland', 'NatWest', 'Royal Bank of Scotland', 'Ulster Bank', 'HSBC', 'first direct', 'Santander', 'Nationwide', 'Monzo', 'Starling', 'TSB', 'Metro Bank', 'Co-operative Bank', 'Virgin Money', 'Chase', 'Revolut', 'American Express', 'Capital One', 'Vanquis', 'Aqua', 'MBNA', 'Tesco Bank', 'Sainsbury', 'NewDay', 'Zopa', 'Marbles', 'Fluid', 'Jaja', 'Danske', 'Yorkshire Building Society', 'Coventry Building Society', 'Skipton', 'Chase', 'Kroo', 'Atom', 'Trading 212', 'Vanguard', 'Hargreaves Lansdown'];
+const BANKS = ['Barclaycard', 'Barclays', 'Lloyds', 'Halifax', 'Bank of Scotland', 'NatWest', 'Royal Bank of Scotland', 'Ulster Bank', 'HSBC', 'first direct', 'Santander', 'Nationwide', 'Monzo', 'Starling', 'TSB', 'Metro Bank', 'Co-operative Bank', 'Virgin Money', 'Chase', 'Revolut', 'American Express', 'Capital One', 'Vanquis', 'Aqua', 'MBNA', 'Tesco Bank', "Sainsbury's Bank", 'NewDay', 'Zopa', 'Marbles', 'Fluid', 'Jaja', 'Danske', 'Yorkshire Building Society', 'Coventry Building Society', 'Skipton', 'Kroo', 'Atom Bank', 'Trading 212', 'Vanguard', 'Hargreaves Lansdown'];
 async function parsePdfStatement(file) {
   const pages = await pdfLines(file);
   const lines = pages.flat();
@@ -799,18 +843,25 @@ async function parsePdfStatement(file) {
   const money = re => { const m = full.match(re); return m ? r2(parseFloat(m[1].replace(/,/g, ''))) : null; };
   const meta = {};
   const p0 = pages[0] || [];
-  const hdr = p0.findIndex(r => /\bdate\b/i.test(r.text) && /balance|amount|money|paid|debit|credit/i.test(r.text));
+  const isHdr = r => /\bdate\b/i.test(r.text) && /balance|amount|money|paid|debit|credit/i.test(r.text);
+  const hdr = p0.findIndex(isHdr);
   const top = p0.slice(0, hdr > 0 ? Math.min(hdr, 30) : 18).map(r => r.text).join('\n');
-  const findBank = txt => BANKS.map(b => ({ b, i: txt.search(new RegExp(b.replace(/ /g, '\\s*'), 'i')) })).filter(x => x.i >= 0).sort((a, b) => a.i - b.i)[0];
-  meta.bank = (findBank(top) || findBank(full) || {}).b || '';
-  const sc = full.match(/sort\s*code[:\s]*(\d{2}[-\s]?\d{2}[-\s]?\d{2})/i) || full.match(/\b(\d{2}-\d{2}-\d{2})\b/);
+  // Text that isn't part of the transaction list: the top of each page (above the table) and legal small print.
+  // Bank names and numbers inside transactions (e.g. "CARD PURCHASE", "NATIONWIDE BS", payment references) are ignored.
+  const heads = pages.map(pg => { const h = pg.findIndex(isHdr); return pg.slice(0, h > 0 ? Math.min(h, 30) : 12).map(r => r.text).join('\n'); }).join('\n');
+  const legal = lines.filter(r => /\bplc\b|\blimited\b|\bltd\b|building society|registered (in|office|number)|authorised by|regulated by|financial conduct|prudential regulation|financial services compensation/i.test(r.text) && !matchDatePrefix(r.text)).map(r => r.text).join('\n');
+  const findBank = txt => BANKS.map(b => ({ b, i: txt.search(new RegExp('(?<![A-Za-z])' + b.replace(/'/g, "['’]?").replace(/ /g, '\\s*') + '(?![A-Za-z])', 'i')) })).filter(x => x.i >= 0).sort((a, b) => a.i - b.i)[0];
+  meta.bank = (findBank(top) || findBank(heads) || findBank(legal) || {}).b || '';
+  const idText = heads + '\n' + legal;
+  const sc = idText.match(/sort\s*code[:\s]*(\d{2}[-\s]?\d{2}[-\s]?\d{2})/i) || full.match(/sort\s*code[:\s]*(\d{2}[-\s]?\d{2}[-\s]?\d{2})/i) || heads.match(/\b(\d{2}-\d{2}-\d{2})\b(?!-)/);
   meta.sortCode = sc ? sc[1].replace(/\D/g, '') : '';
-  const an = full.match(/account\s*(?:number|no\.?)[:\s]*(\d{8})\b/i) || (meta.sortCode ? full.match(/\d{2}[-\s]?\d{2}[-\s]?\d{2}\D{1,20}(\d{8})\b/) : null);
+  const an = full.match(/account\s*(?:number|no\.?)[:\s]*(\d{8})\b/i) || (meta.sortCode ? heads.match(/\d{2}[-\s]?\d{2}[-\s]?\d{2}\D{1,20}(\d{8})\b/) : null);
   meta.accNo = an ? an[1] : '';
-  const cd = full.match(/(?:[\dX*•]{4}[\s-]?){3}(\d{4})\b/) || full.match(/card[^\n]{0,30}?(?:ending|ends)\s*(?:in\s*)?[:\s]*(\d{4})\b/i) || full.match(/(?:\*{3,}|X{4}|•{3,})\s?(\d{4})\b/);
+  const cd = heads.match(/(?:[\dX*•]{4}[\s-]?){3}(\d{4})\b/) || full.match(/card[^\n]{0,30}?(?:ending|ends)\s*(?:in\s*)?[:\s]*(\d{4})\b/i) || heads.match(/(?:\*{3,}|X{4}|•{3,})\s?(\d{4})\b/);
   meta.card = cd ? cd[1] : '';
-  const isCard = /credit limit|minimum (payment|amount)|available credit|card number|credit card|statement balance/i.test(full);
-  meta.kind = isCard ? 'card' : /\bISA\b|savings|saver/i.test(full) ? 'savings' : 'current';
+  const nonTx = lines.filter(r => !matchDatePrefix(r.text)).map(r => r.text).join('\n'); // ignore transaction lines like "BARCLAYCARD CREDIT CARD"
+  const isCard = /credit limit|minimum (payment|amount)|available credit|card number|credit card|statement balance/i.test(nonTx);
+  meta.kind = isCard ? 'card' : /\bISA\b|savings|saver/i.test(heads) ? 'savings' : 'current';
   meta.joint = /joint/i.test(top) || /\b(MR|MRS|MS|MISS|DR|MX)\b\.?\s+[A-Z][A-Za-z .'-]{1,40}\s(?:&|AND)\s+(MR|MRS|MS|MISS|DR|MX)\b/i.test(top);
   if (isCard) {
     meta.newBalance = money(/(?:new|statement|closing)\s+balance[^\d\n%]{0,25}(-?[\d,]+\.\d{2})(?!\s*%)/i);
@@ -1413,7 +1464,7 @@ function accountForm(id) {
     <p class="tiny muted" style="margin-top:-6px">Weekly spending is for things that aren't bills (food shop, fuel…) so the forecast is realistic.${guess ? ` Recent average from this account: about ${money(guess, true)}/week.` : ''}</p>
     <label class="check"><input type="checkbox" id="aDef" ${defaultAccountId() === id ? 'checked' : ''}><span>Use this account by default when I tap +</span></label>
     <button class="btn primary block" data-act="save-acc" data-id="${id || ''}">Save</button>
-    ${id && state.accounts.length > 1 ? `<button class="btn danger block" data-act="del-acc" data-id="${id}">Delete account</button>` : ''}`);
+    ${id && state.accounts.length > 1 ? `<button class="btn danger block" data-act="del-acc" data-id="${id}">Delete or merge account</button>` : ''}`);
 }
 function saveAccount(id) {
   const name = $('#aName').value.trim(); if (!name) return toast('Give it a name');
@@ -1619,7 +1670,8 @@ const actions = {
   period: el => { ui.offset = Math.min(0, ui.offset + Number(el.dataset.d)); render(); },
   'debt-form': el => debtForm(el.dataset.id),
   'save-debt': el => saveDebt(el.dataset.id),
-  'del-debt': el => { if (!confirm('Delete this debt and its history?')) return; state.debts = state.debts.filter(d => d.id !== el.dataset.id); save(); closeSheet(); render(); },
+  'del-debt': el => removeSheet(el.dataset.id),
+  'rm-go': el => { const id = el.dataset.id, sel = $('#rmTo'), to = sel ? sel.value : '__del', name = placeName(id); if (sel && !to) return toast('Choose what happens to its transactions'); removePlace(id, to); save(); closeSheet(); render(); toast(to && to !== '__del' ? `Merged into ${placeName(to)} ✓` : `${name} deleted`); },
   'debt-detail': el => debtDetail(el.dataset.id),
   'debt-pay': el => debtPaySheet(el.dataset.id),
   'save-pay': el => savePay(el.dataset.id),
@@ -1645,7 +1697,7 @@ const actions = {
   'acc-detail': el => accountDetail(el.dataset.id),
   'acc-form': el => accountForm(el.dataset.id),
   'save-acc': el => saveAccount(el.dataset.id),
-  'del-acc': el => { const id = el.dataset.id; if (!confirm('Delete this account? Its transactions stay in your history.')) return; state.accounts = state.accounts.filter(a => a.id !== id); if (state.settings.defaultAccount === id) state.settings.defaultAccount = state.accounts[0].id; save(); closeSheet(); render(); },
+  'del-acc': el => removeSheet(el.dataset.id),
   'acc-balance': el => balanceSheet(el.dataset.id),
   'save-balance': el => { const v = r2(parseMoney($('#bBal').value)); if (!isFinite(v)) return toast('Enter the balance'); const a = acct(el.dataset.id); const diff = r2(v - balanceOf(a)); a.anchor = { amount: v, date: todayISO(), at: Date.now() }; save(); closeSheet(); render(); toast(Math.abs(diff) > 0.004 ? `Balance updated (${diff > 0 ? '+' : ''}${money(diff)})` : 'Balance confirmed ✓'); },
   transfer: el => transferSheet(el.dataset.id),
@@ -1856,6 +1908,7 @@ Object.assign(actions, {
     } catch (e) { toast('Wrong passcode for that backup'); }
   },
 });
+document.addEventListener('change', e => { if (e.target.id !== 'rmTo') return; const b = $('[data-act="rm-go"]'), v = e.target.value; b.textContent = v && v !== '__del' ? `Merge into ${placeName(v)}` : `Delete ${placeName(b.dataset.id)}`; b.classList.toggle('primary', !!v && v !== '__del'); b.classList.toggle('danger', !(v && v !== '__del')); });
 document.addEventListener('change', e => { if (e.target.id === 'secAfter') { state.settings.lockAfter = Number(e.target.value); save(); } });
 
 /* ---------- PWA ---------- */
