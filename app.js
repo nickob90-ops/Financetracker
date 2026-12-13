@@ -499,6 +499,8 @@ function needsYou() {
   for (const a of state.accounts) if (!a.anchor && (forecastable(a) || state.txns.some(t => t.account === a.id))) out.push({ icon: ACC_EMOJI[a.type] || '🏦', html: `What's in <b>${esc(a.name)}</b> right now? Set the balance.`, act: 'acc-balance', id: a.id });
   const other = state.txns.filter(t => t.catId === 'other' && t.amount > 0 && t.date >= addDaysISO(todayISO(), -60)).length;
   if (other >= 3) out.push({ icon: '🏷️', html: `<b>${other}</b> transactions are in “Other”. Sort them so your spending makes sense.`, act: 'fix-other' });
+  const dis = new Set(state.settings.dismissed || []);
+  for (const b of state.bills) { const r = priceRise(b); if (r && !dis.has(riseKey(b, r))) out.push({ icon: '📈', html: `<b>${esc(b.name)}</b> went up to ${money(r.to)}, from ${money(r.from)} (+${r.pct}%). ${['water', 'council'].includes(billType(b)) ? 'Worth checking why.' : 'Worth shopping around.'}`, act: 'bill-form', id: b.id }); }
   for (const d of debtsWithoutPayment()) out.push({ icon: '💳', html: `How much do you pay on <b>${esc(d.name)}</b> each month? Without it, the app can't work out when it'll be paid off.`, act: 'debt-form', id: d.id });
   for (const d of activeDebts()) if (!Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO())) out.push({ icon: '💳', html: `What's the interest rate (APR) on <b>${esc(d.name)}</b>? It's on the statement.`, act: 'debt-form', id: d.id });
   const lb = state.settings.lastBackup;
@@ -571,6 +573,19 @@ function saveFound() {
   save(); closeSheet(); render(); toast(n ? `Added ${n} to your plan ✓` : 'Done');
 }
 
+// what's inside a category this month (e.g. Bills: council tax, energy, life cover…), with last month alongside
+function insideCategory(catId, all, prevPs) {
+  const c = cat(catId); if (!c || c.kind !== 'spend') return '';
+  const label = t => { const b = state.bills.find(b => !b.toAccount && billMatch(b, t)); return b ? b.name : txnTitle(t); };
+  const groups = {};
+  for (const t of all.filter(t => t.catId === catId)) { const k = label(t); groups[k] = r2((groups[k] || 0) + t.amount); }
+  const before = {};
+  if (prevPs[0]) for (const t of prevPs[0].filter(t => t.catId === catId)) { const k = label(t); before[k] = r2((before[k] || 0) + t.amount); }
+  const rows = Object.entries(groups).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) return '';
+  return `<div class="card"><div class="card-head"><h2>${c.emoji} Inside ${esc(c.name)}</h2><button class="link small" data-act="filter-clear">Close</button></div>
+    <table class="data"><tr><th></th><th class="n">This month</th><th class="n">Before</th></tr>${rows.slice(0, 15).map(([k, v]) => { const pv = before[k]; const up = pv != null && v - pv >= 1; return `<tr><td>${esc(k)}</td><td class="n">${money(v)}</td><td class="n muted">${pv != null ? money(pv) : '—'}${up ? ' <span class="bad">↑</span>' : ''}</td></tr>`; }).join('')}</table></div>`;
+}
 function viewSpending() {
   const p = periodFor(ui.offset), shared = state.accounts.filter(isShared);
   const scope = shared.length ? (ui.scope || 'mine') : 'mine';
@@ -590,14 +605,19 @@ function viewSpending() {
   const all = txnsIn(p, scope);
   const cats = spendCats().map(c => ({ c, spent: r2(sum(all.filter(t => t.catId === c.id), t => t.amount)) })).filter(r => r.spent > 0 || r.c.budget > 0).sort((a, b) => b.spent - a.spent);
   const shownCats = ui.allCats ? cats : cats.slice(0, 5);
+  // compare with the previous 3 months that have anything in them
+  const prevPs = [1, 2, 3].map(i => txnsIn(periodFor(ui.offset - i), scope)).filter(t => t.length);
+  const usual = id => prevPs.length >= 2 ? r2(sum(prevPs, tx => sum(tx.filter(t => t.catId === id), t => t.amount)) / prevPs.length) : null;
+  const trend = (id, sp) => { const u = usual(id); if (u == null) return ''; const d = r2(sp - u); if (Math.abs(d) < Math.max(15, u * 0.2)) return ''; return `<div class="tiny ${d > 0 ? 'bad' : 'good'}">${d > 0 ? '↑' : '↓'} ${money(Math.abs(d), true)} ${d > 0 ? 'more' : 'less'} than usual (${money(u, true)})${ui.offset === 0 && d > 0 ? ' so far' : ''}</div>`; };
   const where = cats.length ? `<div class="card"><div class="card-head"><h2>Where it went</h2><button class="link small" data-act="tab" data-tab="budget">Limits</button></div>` + shownCats.map(({ c, spent: sp }) => `
       <div class="cat-row tap" data-act="filter-cat" data-id="${c.id}"><div class="row"><span class="emoji">${c.emoji}</span><div class="grow"><div class="row between"><span>${esc(c.name)}</span><span class="num">${money(sp)}${c.budget > 0 ? `<span class="muted small"> / ${money(c.budget, true)}</span>` : ''}</span></div>
-      ${budgetBar(sp, c.budget)}</div></div></div>`).join('') + (cats.length > 5 ? `<button class="link small" data-act="all-cats">${ui.allCats ? 'Show fewer' : `Show all ${cats.length}`}</button>` : '') + `</div>` : '';
+      ${budgetBar(sp, c.budget)}${trend(c.id, sp)}</div></div></div>`).join('') + (cats.length > 5 ? `<button class="link small" data-act="all-cats">${ui.allCats ? 'Show fewer' : `Show all ${cats.length}`}</button>` : '') + `</div>` : '';
   const sharedName = shared.length === 1 ? `${ACC_EMOJI[shared[0].type] || '👫'} ${esc(shared[0].name)}` : '👫 Shared';
   const scopeBar = shared.length ? `<div class="seg" style="margin-bottom:6px"><button class="${scope === 'mine' ? 'on' : ''}" data-act="scope" data-s="mine">My money</button><button class="${scope === 'shared' ? 'on' : ''}" data-act="scope" data-s="shared">${sharedName}</button><button class="${scope === 'all' ? 'on' : ''}" data-act="scope" data-s="all">Both</button></div>
     <p class="tiny muted" style="margin:0 0 12px">${scope === 'mine' ? 'Your own accounts and cards. Shared accounts are kept separate.' : scope === 'shared' ? 'Only what goes in and out of shared accounts.' : 'Everything together.'}</p>` : '';
   return `<button class="btn primary block" style="margin-bottom:14px" data-act="go-import">＋ Add statements (PDF or CSV)</button>
   ${scopeBar}
+  ${ui.filterCat ? insideCategory(ui.filterCat, all, prevPs) : ''}
   <div class="period-nav"><button data-act="period" data-d="-1" aria-label="Previous month">‹</button><div style="text-align:center"><b>${esc(p.label)}</b><div class="muted small">${money(spent)} spent</div></div><button data-act="period" data-d="1" aria-label="Next month" ${ui.offset >= 0 ? 'disabled' : ''}>›</button></div>
   ${where}
   <div class="card"><h2>Last 6 months</h2>${barChart('trend', bars, 'Spending per month for the last six months', 5)}</div>
@@ -839,7 +859,7 @@ function txnSheet(id) {
     <label class="field"><span>${t && t.toAccount ? 'From' : 'Account'}</span><select id="tAcc">${accountOptions(t ? t.account : defaultAccountId(), { cards: true })}</select></label></div>
     ${t && t.toAccount ? `<p class="small muted" style="margin-top:-4px">Moved to ${esc(accountName(t.toAccount))}</p>` : ''}
     <div id="tPotWrap">${potPicker(t ? t.account : defaultAccountId(), t && t.pot)}</div>
-    ${mk ? `<label class="check"><input type="checkbox" id="tRule"><span>Always put “${esc(mk)}” in this category</span></label>` : ''}
+    ${mk ? `<label class="check"><input type="checkbox" id="tRule" checked><span>Always put “${esc(mk)}” in this category (now and in future statements)</span></label>` : ''}
     ${t && t.desc ? `<p class="tiny muted">From statement: ${esc(t.desc)}</p>` : ''}
     <button class="btn primary block" data-act="save-txn">Save</button>
     ${t ? '<button class="btn danger block" data-act="del-txn">Delete</button>' : ''}`,
@@ -861,9 +881,9 @@ function saveTxn() {
   const date = $('#tDate').value || todayISO();
   const signed = s.isIn ? -amt : amt;
   if (s.id) {
-    const t = state.txns.find(x => x.id === s.id);
+    const t = state.txns.find(x => x.id === s.id), was = t.catId;
     Object.assign(t, { amount: t.toAccount ? amt : signed, catId: s.catId, note: $('#tNote').value.trim(), date, account: $('#tAcc').value, pot: ($('#tPot') && $('#tPot').value) || undefined });
-    if ($('#tRule') && $('#tRule').checked) {
+    if ($('#tRule') && $('#tRule').checked && was !== s.catId) {
       const mk = merchantKey(t.desc);
       state.rules = state.rules.filter(r => r.match !== mk); state.rules.unshift({ id: uid(), match: mk, catId: s.catId });
       let n = 0; for (const x of state.txns) if (x.desc && merchantKey(x.desc) === mk && x.catId !== s.catId) { x.catId = s.catId; n++; }
@@ -1875,6 +1895,55 @@ function upcomingBills(days) {
   }
   return out.sort((x, y) => x.date.localeCompare(y.date));
 }
+/* bill types (for the breakdown) and payment history (for price rises) */
+const BILL_TYPES = [
+  ['housing', '🏠', 'Mortgage & rent', /MORTGAGE|\bRENT\b|HOUSING|BUILDING SOC|LETTINGS?/],
+  ['council', '🏛️', 'Council tax', /COUNCIL|^[A-Z]{1,4}DC\b|\bMBC\b/],
+  ['insurance', '🛡️', 'Insurance & life cover', /INSURANCE|ASSURANCE|\bLV\b|LV=|\bLIFE\b|AVIVA|ADMIRAL|DIRECT LINE|HASTINGS|CHURCHILL|\bAXA\b|ZURICH|LEGAL (&|AND) GENERAL|PETPLAN|VITALITY|\bSAGA\b|ESURE|ROYAL LONDON|SCOTTISH WIDOWS|BUPA|SIMPLYHEALTH/],
+  ['energy', '⚡', 'Gas & electricity', /E\.?ON|OCTOPUS|BRITISH GAS|\bEDF\b|\bOVO\b|SCOTTISH ?POWER|ENERGY|ELECTRIC|\bGAS\b|UTILITA|OUTFOX|\bSSE\b|\bBULB\b/],
+  ['water', '💧', 'Water', /WATER|DWR CYMRU/],
+  ['comms', '📡', 'Phone, broadband & TV', /VIRGIN MEDIA|\bSKY\b|\bBT\b|TALKTALK|PLUSNET|VODAFONE|\bEE\b|\bO2\b|\bTHREE\b|GIFFGAFF|TV LICEN|BROADBAND|MOBILE|HYPEROPTIC|COMMUNITY FIBRE|VOXI|LEBARA|LYCA|\bID MOBILE\b|TESCO MOBILE/],
+  ['car', '🚗', 'Car', /CAR FINANCE|MOTOR FINANCE|\bPCP\b|\bRAC\b|\bAA\b|BREAKDOWN|DVLA|VEHICLE TAX|ROAD TAX/],
+  ['subs', '📺', 'Subscriptions', /NETFLIX|SPOTIFY|DISNEY|PRIME|APPLE|GOOGLE|YOUTUBE|GYM|AUDIBLE|PATREON|NOW ?TV|PARAMOUNT|DAZN/],
+  ['other', '🧾', 'Other bills', /.^/],
+];
+const BILL_TYPE = Object.fromEntries(BILL_TYPES.map(t => [t[0], t]));
+function billType(b) {
+  if (b.type && BILL_TYPE[b.type]) return b.type;
+  const t = `${b.name} ${(b.match || '').replace(/\|/g, ' ')}`.toUpperCase();
+  const hit = BILL_TYPES.find(x => x[3].test(t));
+  if (hit) return hit[0];
+  return b.catId === 'housing' ? 'housing' : b.catId === 'subs' ? 'subs' : 'other';
+}
+const SHOP_TIP = {
+  energy: "Compare fixed tariffs on a comparison site, or ask your supplier for their cheapest tariff. Also check your Direct Debit isn't set higher than you use.",
+  insurance: 'Get a few quotes a few weeks before it renews. Comparison sites and going direct can both beat the renewal price.',
+  comms: "You may be out of contract: ask for a better deal (mentioning you're thinking of leaving helps), or switch. Ask about social tariffs if you get Universal Credit or similar.",
+  water: "You can't switch water company, but a water meter or your water company's discount scheme might cost less.",
+  council: "You can't shop around, but check you get any discounts you're due (e.g. 25% off if one adult lives there) and that your band looks right.",
+  housing: "If your mortgage deal is ending, start looking at new deals 3 to 6 months before. Otherwise you may move to a higher standard rate.",
+  car: 'Check whether a cheaper breakdown cover or finance deal is available.',
+  subs: "Check you still use it, or whether there's a cheaper plan (e.g. with adverts, or yearly).",
+  other: "Worth checking whether there's a cheaper option.",
+};
+const billHistory = b => state.txns.filter(t => !b.toAccount && billMatch(b, t)).sort((x, y) => x.date.localeCompare(y.date));
+// the latest payment compared with what you usually paid before it
+function priceRise(b) {
+  const h = billHistory(b); if (h.length < 2) return null;
+  const last = h[h.length - 1];
+  if (last.date < addDaysISO(todayISO(), -75)) return null;
+  const before = h.slice(0, -1).filter(t => t.date >= addDaysISO(last.date, -420)).slice(-6).map(t => t.amount).sort((a, b) => a - b);
+  if (!before.length) return null;
+  const usual = before[Math.floor(before.length / 2)], diff = r2(last.amount - usual);
+  if (diff < 2 || diff < usual * 0.05) return null;
+  return { from: usual, to: last.amount, diff, pct: Math.round(diff / usual * 100), date: last.date };
+}
+const riseKey = (b, r) => `rise:${b.id}:${r.date}`;
+function billBreakdown() {
+  const groups = {};
+  for (const b of realBills()) { const k = billType(b); (groups[k] = groups[k] || []).push(b); }
+  return BILL_TYPES.filter(t => groups[t[0]]).map(t => ({ k: t[0], emoji: t[1], label: t[2], bills: groups[t[0]], pm: r2(sum(groups[t[0]], perMonth)) })).sort((a, b) => b.pm - a.pm);
+}
 function renewalsSoon(days = 45) {
   const today = todayISO(), lim = addDaysISO(today, days);
   return state.bills.filter(b => b.renewal && b.renewal >= today && b.renewal <= lim).sort((a, b) => a.renewal.localeCompare(b.renewal));
@@ -2302,6 +2371,7 @@ function viewPlan() {
 function viewBills() {
   const bills = state.bills;
   let out = '';
+  for (const b of bills) { const r = priceRise(b); if (r) out += `<div class="banner warn tap" data-act="bill-form" data-id="${b.id}">📈 <b>${esc(b.name)}</b> went up ${fmtDay(r.date)}: ${money(r.to)}, was ${money(r.from)} (+${money(r.diff)}). <span class="link">See tips</span></div>`; }
   for (const b of renewalsSoon()) out += `<div class="banner warn">🔔 <b>${esc(b.name)}</b> renews ${dueText(b.renewal)} (${fmtDay(b.renewal)}). Worth comparing quotes before it auto-renews.</div>`;
   const pm = r2(sum(realBills(), perMonth)), up = upcomingBills(30), dueSum = r2(sum(up.filter(u => !u.paid && !u.b.toAccount), u => u.b.amount));
   if (bills.length) {
@@ -2311,6 +2381,13 @@ function viewBills() {
     out += `<div class="card"><h2>Your household bills</h2><p class="small muted" style="margin-top:0">Add each bill once: water, energy, council tax, insurance… The app then shows what's coming up, warns if an account could run low, and reminds you before insurance renews. Upload a bill below (a PDF, or a photo of a paper bill), or tap one to type it in:</p>
       <div class="chips" style="max-height:none">${BILL_PRESETS.map((p, i) => `<button type="button" class="chip" data-act="bill-form" data-preset="${i}">${p[1]} ${esc(p[0])}</button>`).join('')}</div>
       <p class="tiny muted" style="margin:0">Tip: add a bank statement and the app will spot your regular payments for you.</p></div>`;
+  }
+  const bd = billBreakdown();
+  if (bd.length > 1) {
+    const top = Math.max(...bd.map(x => x.pm));
+    out += `<div class="card"><h2>Where your bills go</h2><p class="tiny muted" style="margin-top:-6px">Per month, averaged over the year. Tap a bill below to change its type.</p>${bd.map(x => `
+      <div class="cat-row"><div class="row"><span class="emoji">${x.emoji}</span><div class="grow"><div class="row between"><span>${esc(x.label)}</span><span class="num">${money(x.pm)}</span></div>
+      <div class="bar"><span style="width:${Math.max(2, Math.round(x.pm / top * 100))}%"></span></div><div class="tiny muted">${x.bills.map(b => `${esc(b.name)}${sharedAcc(b.accountId) ? ' (joint)' : ''}`).join(' · ')}</div></div></div></div>`).join('')}</div>`;
   }
   const found = detectRecurring().length + detectIncome().length + detectTransfers().length;
   if (found) out += `<div class="banner warn tap" data-act="found">🔎 Found <b>${found}</b> regular payment${found > 1 ? 's' : ''} in your statements. <span class="link">Review</span></div>`;
@@ -2323,7 +2400,7 @@ function viewBills() {
     for (const b of bills) (groups[b.accountId || ''] = groups[b.accountId || ''] || []).push(b);
     out += Object.entries(groups).map(([accId, list]) => `<div class="card"><div class="card-head"><h2>${accId ? esc(accountName(accId)) : 'Which account pays these?'}</h2><span class="muted small">${money(sum(list, perMonth), true)}/mo</span></div>${accId ? '' : '<p class="tiny muted" style="margin:-4px 0 6px">Tap a bill and choose “Paid from” so the right account’s forecast includes it.</p>'}<ul class="list">${list.sort((a, b) => perMonth(b) - perMonth(a)).map(b => {
       const nd = nextDue(b);
-      return `<li data-act="bill-form" data-id="${b.id}"><span class="emoji">${esc(b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(b.name)}</div><div class="muted tiny">${b.toAccount ? `→ ${esc(accountName(b.toAccount))} · ` : ''}${monthsOnly(b) ? payMonthsText(b.months) : FREQ[b.freq].label}${nd ? ` · next ${fmtDay(nd)}` : ''}${b.renewal ? ` · ${b.emoji === '⚡' ? 'fixed until' : 'renews'} ${fmtDay(b.renewal)}` : ''}${b.info && b.info.owed && b.info.balance ? ` · <span class="bad">${money(b.info.balance, true)} owed</span>` : ''}</div></div><div class="right"><div class="num">${money(b.amount)}</div>${b.freq !== 'monthly' || monthsOnly(b) ? `<div class="muted tiny">${money(perMonth(b))}/mo avg</div>` : ''}</div></li>`;
+      return `<li data-act="bill-form" data-id="${b.id}"><span class="emoji">${esc(b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(b.name)}</div><div class="muted tiny">${b.toAccount ? `→ ${esc(accountName(b.toAccount))} · ` : ''}${monthsOnly(b) ? payMonthsText(b.months) : FREQ[b.freq].label}${nd ? ` · next ${fmtDay(nd)}` : ''}${b.renewal ? ` · ${b.emoji === '⚡' ? 'fixed until' : 'renews'} ${fmtDay(b.renewal)}` : ''}${b.info && b.info.owed && b.info.balance ? ` · <span class="bad">${money(b.info.balance, true)} owed</span>` : ''}${priceRise(b) ? ` · <span class="bad">↑ was ${money(priceRise(b).from)}</span>` : ''}</div></div><div class="right"><div class="num">${money(b.amount)}</div>${b.freq !== 'monthly' || monthsOnly(b) ? `<div class="muted tiny">${money(perMonth(b))}/mo avg</div>` : ''}</div></li>`;
     }).join('')}</ul></div>`).join('');
   }
   out += `<div class="btn-row"><label class="btn" for="billFile">📄 Upload a bill (PDF or photo)</label><button class="btn" data-act="bill-form">＋ Add by hand</button></div>
@@ -2343,18 +2420,28 @@ function billForm(id, preset, sug) {
     <div class="field-row"><label class="field"><span>Next due date</span><input type="date" id="bStart" value="${b.start ? (nextDue(b) || b.start) : ''}"></label><label class="field"><span>Paid from</span><select id="bAcc">${accountOptions(b.accountId, { cards: true, none: '— not set —' })}</select></label></div>
     <div class="field-row"><label class="field"><span>Category</span><select id="bCat">${state.categories.filter(c => c.kind === 'spend').map(c => `<option value="${c.id}" ${c.id === b.catId ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}</select></label>
     <label class="field"><span>Renewal / contract end ${yearly ? '' : '(optional)'}</span><input type="date" id="bRenew" value="${b.renewal || ''}"></label></div>
+    <label class="field"><span>Type (for the breakdown)</span><select id="bType">${BILL_TYPES.map(t => `<option value="${t[0]}" ${(id ? billType(b) : b.type || 'other') === t[0] ? 'selected' : ''}>${t[1]} ${t[2]}</option>`).join('')}</select></label>
     <label class="field"><span>Shows on statements as (optional)</span><input type="text" id="bMatch" value="${esc(b.match || '')}" placeholder="e.g. UNITED UTILITIES" autocapitalize="characters"></label>
     <p class="tiny muted" style="margin-top:-6px">Lets the app tick the bill off as paid when it appears in an imported statement.</p>
     ${b.info ? `<p class="small muted">From your bill of ${fmtDay(b.info.billDate)}${b.info.total ? `: ${money(b.info.total)}` : ''}${b.info.annual ? ` · estimated ${money(b.info.annual, true)} a year` : ''}${b.info.balance != null ? ` · balance ${money(b.info.balance)} ${b.info.owed ? 'owed' : b.info.owed === false ? 'in credit' : ''}` : ''}</p>` : ''}
+    ${id ? billHistoryHTML(b) : ''}
     <button class="btn primary block" data-act="save-bill" data-id="${id || ''}">Save</button>
     ${id ? `<button class="btn danger block" data-act="del-bill" data-id="${id}">Delete bill</button>` : ''}`);
+}
+function billHistoryHTML(b) {
+  const h = billHistory(b), r = priceRise(b); if (!h.length) return '';
+  const last = h[h.length - 1];
+  return `${r ? `<div class="banner warn small">📈 <b>Up ${money(r.diff)} (+${r.pct}%)</b>: ${money(r.to)} on ${fmtDay(r.date)}, you usually paid ${money(r.from)}.<br>💡 ${SHOP_TIP[billType(b)]}
+      <div class="btn-row" style="margin-top:8px">${Math.abs(last.amount - b.amount) > 0.004 ? `<button class="btn small primary" data-act="bill-use-latest" data-id="${b.id}">Expect ${money(last.amount)} from now on</button>` : ''}<button class="btn small" data-act="rise-ok" data-id="${b.id}" data-k="${riseKey(b, r)}">Got it</button></div></div>`
+    : Math.abs(last.amount - b.amount) > 0.004 && last.date >= addDaysISO(todayISO(), -75) ? `<p class="small">The last payment was ${money(last.amount)} (${fmtDay(last.date)}). <button class="link small" data-act="bill-use-latest" data-id="${b.id}">Use that amount</button></p>` : ''}
+    <h3>Payments seen</h3><table class="data">${h.slice(-12).reverse().map((t, i, a) => { const prev = a[i + 1]; const ch = prev ? r2(t.amount - prev.amount) : 0; return `<tr><td>${fmtDay(t.date)}</td><td class="muted tiny">${esc(accountName(t.account))}</td><td class="n">${money(t.amount)}${Math.abs(ch) >= 0.01 ? ` <span class="tiny ${ch > 0 ? 'bad' : 'good'}">${ch > 0 ? '↑' : '↓'}${money(Math.abs(ch))}</span>` : ''}</td></tr>`; }).join('')}</table>`;
 }
 function saveBill(id) {
   const name = $('#bName').value.trim(), amount = r2(parseMoney($('#bAmt').value)), start = $('#bStart').value;
   if (!name) return toast('Give it a name');
   if (!(amount > 0)) return toast('Enter the amount');
   if (!start) return toast('Enter the next due date');
-  const fields = { name, emoji: $('#bEmoji').value.trim() || '🧾', amount, freq: $('#bFreq').value, start, accountId: $('#bAcc').value, catId: $('#bCat').value, renewal: $('#bRenew').value, match: $('#bMatch').value.trim().toUpperCase(), months: monthsFromBox() };
+  const fields = { name, emoji: $('#bEmoji').value.trim() || '🧾', amount, freq: $('#bFreq').value, start, accountId: $('#bAcc').value, catId: $('#bCat').value, renewal: $('#bRenew').value, match: $('#bMatch').value.trim().toUpperCase(), months: monthsFromBox(), type: $('#bType').value };
   const b = id && state.bills.find(x => x.id === id);
   if (b) Object.assign(b, fields); else state.bills.push({ id: uid(), ...fields });
   save(); closeSheet(); render(); toast('Saved');
@@ -2407,6 +2494,7 @@ const actions = {
   'all-needs': () => { ui.allNeeds = !ui.allNeeds; rerenderKeepScroll(); },
   'all-up': () => { ui.allUp = !ui.allUp; rerenderKeepScroll(); },
   'all-cats': () => { ui.allCats = !ui.allCats; rerenderKeepScroll(); },
+  'filter-clear': () => { ui.filterCat = ''; render(); },
   'filter-cat': el => { ui.filterCat = el.dataset.id; render(); const l = $('#txList'); if (l) l.scrollIntoView({ behavior: 'smooth' }); },
   'fix-other': () => { ui.filterCat = 'other'; ui.offset = 0; setTab('spending'); const l = $('#txList'); if (l) l.scrollIntoView(); toast('Tap each one to pick a category. Tick “Always…” to sort similar ones too.'); },
   'undo-import': el => { const m = state.imports.find(x => x.id === el.dataset.id); if (!m || !confirm(`Remove the ${m.n} transactions from ${m.file}? You can add the statement again afterwards.`)) return; const before = state.txns.length; state.txns = state.txns.filter(t => t.batch !== m.id); state.imports = state.imports.filter(x => x !== m); save(); render(); toast(`Removed ${before - state.txns.length} transactions`); },
@@ -2437,6 +2525,8 @@ const actions = {
   },
   'del-cat': el => { const id = el.dataset.id; if (!confirm('Delete this category?')) return; state.txns.forEach(t => { if (t.catId === id) t.catId = 'other'; }); state.rules = state.rules.filter(r => r.catId !== id); state.categories = state.categories.filter(c => c.id !== id); save(); closeSheet(); render(); },
   'go-import': () => { ui.imp = { step: 'pick' }; setTab('import'); },
+  'bill-use-latest': el => { const b = state.bills.find(x => x.id === el.dataset.id), h = billHistory(b); b.amount = h[h.length - 1].amount; const r = priceRise(b); if (r) state.settings.dismissed = [...(state.settings.dismissed || []), riseKey(b, r)]; save(); billForm(b.id); render(); toast(`${b.name}: now expecting ${money(b.amount)}`); },
+  'rise-ok': el => { state.settings.dismissed = [...(state.settings.dismissed || []), el.dataset.k]; save(); closeSheet(); render(); },
   'set-plan-budget': el => { state.settings.planBudget = Number(el.dataset.v); save(); render(); toast(`Plan set to ${money(Number(el.dataset.v), true)} a month`); },
   'setup-skip': el => { state.settings.setupSkip = { ...(state.settings.setupSkip || {}), [el.dataset.k]: true }; save(); render(); },
   'setup-show': () => { state.settings.setupHidden = false; save(); setTab('home'); },
