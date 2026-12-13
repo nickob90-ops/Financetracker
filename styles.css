@@ -301,3 +301,7 @@ label.btn { text-align: center; }
 input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
 .steps.road li { cursor: pointer; }
 .steps.road li.done { cursor: default; }
+.subs { list-style: none; margin: 8px 0 4px; padding: 0; font-size: 0.85rem; }
+.subs li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-top: 1px dashed var(--line); }
+.subs li:first-child { border-top: 0; }
+.part-row .field { margin-bottom: 12px; }

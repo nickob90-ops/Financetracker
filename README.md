@@ -39,6 +39,14 @@ PDFs are read on the phone itself; nothing is uploaded. Scanned (photo) statemen
 The data lives on one phone. Whoever looks after the money can import the joint account's statement each week or month.
 To share with a partner, send them a backup file and they restore it on their phone (it's a copy, not live syncing).
 
+## Cards with several balances
+
+A card can hold several balances, e.g. 0% deals that end on different dates. Edit the debt and open **Several balances on this card** to add each one (balance, rate, end date). Anything left over is at the card's standard rate. The payoff plan applies payments the way UK lenders do (highest rate first, then the deal that ends soonest), warns you before each deal ends, and assumes minimum payments rise to at least the interest plus 1% when a deal ends. If you've entered one card as several debts, the app offers to merge them. A **statement day** makes deal-end warnings exact for lenders that keep a deal running until the next statement, and the **last 4 digits** let card statements find the right card.
+
+## Adding from a backup
+
+**Settings → Add from a backup** adds accounts, debts, bills and income from a backup file without touching anything already on the phone, and skips anything that's already there. **Restore backup** still replaces everything.
+
 ## Put it online for free (GitHub Pages) — about 10 minutes
 
 1. Create a free account at <https://github.com>. A personal or hobby email is fine.
