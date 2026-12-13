@@ -237,6 +237,7 @@ function setTab(tab) {
 function goBack() { setTab(ui.tab === 'more' ? ui.from || 'home' : PARENT[ui.tab] || 'home'); }
 
 function render() {
+  if (state.bills.some(b => !b.accountId && !b.toAccount)) fillBillAccounts();
   const views = { home: viewHome, spending: viewSpending, plan: viewPlan, money: viewMoney, debts: viewDebts, budget: viewBudget, more: viewMore, import: viewImport, rules: viewRules };
   const titles = { home: 'Finance Tracker', spending: 'Activity', plan: 'Plan', money: 'Money', debts: 'Paying off debts', budget: 'Spending limits', more: 'Settings', import: 'Add statements', rules: 'Category rules' };
   if (!views[ui.tab]) ui.tab = 'home';
@@ -1138,7 +1139,7 @@ function billPdfSheet(info) {
     <div class="field-row" style="grid-template-columns:70px 1fr"><label class="field"><span>Emoji</span><input type="text" id="bEmoji" value="${k[0]}" maxlength="4" style="text-align:center"></label><label class="field"><span>Name</span><input type="text" id="bName" value="${esc(ex ? ex.name : info.name)}"></label></div>
     <div class="field-row"><label class="field"><span>Amount (£)</span><input type="text" inputmode="decimal" id="bAmt" value="${info.amount ? info.amount.toFixed(2) : ''}"></label><label class="field"><span>How often</span><select id="bFreq">${freqOptions(info.freq || 'monthly')}</select></label></div>
     ${monthsBox(info.months)}
-    <div class="field-row"><label class="field"><span>Next payment</span><input type="date" id="bStart" value="${next}"></label><label class="field"><span>Paid from</span><select id="bAcc">${accountOptions(ex ? ex.accountId : defaultAccountId(), { cards: true, none: '— not set —' })}</select></label></div>
+    <div class="field-row"><label class="field"><span>Next payment</span><input type="date" id="bStart" value="${next}"></label><label class="field"><span>Paid from</span><select id="bAcc">${accountOptions(ex && ex.accountId ? ex.accountId : billAccountFromTxns({ match: info.match || '', amount: info.amount || 0 }) || defaultAccountId(), { cards: true, none: '— not set —' })}</select></label></div>
     <label class="field"><span>${info.kind === 'energy' ? 'Price fixed until / renewal' : 'Renewal / contract end'}</span><input type="date" id="bRenew" value="${info.renewal || (ex && ex.renewal) || ''}"></label>
     <button class="btn primary block" data-act="bill-pdf-save">Save</button>
     <button class="btn block" style="margin-top:8px" data-act="bill-pdf-skip">${(ui.billQueue || []).length ? 'Skip this one' : 'Cancel'}</button>
@@ -1695,6 +1696,7 @@ function commitImport() {
 }
 function finishImports() {
   const res = ui.imp.results.filter(r => !r.failed && !r.bill), pictures = ui.imp.pictures || [];
+  fillBillAccounts();
   ui.imp = null; ui.tab = 'home'; ui.offset = 0; render(); window.scrollTo(0, 0);
   const n = sum(res, r => r.n || 0), intT = r2(sum(res, r => r.interest || 0));
   if (res.length || !pictures.length) toast(res.length ? `Imported ${n} transaction${n === 1 ? '' : 's'}${res.length > 1 ? ` from ${res.length} statements` : ''}${intT ? ` · ${money(intT)} interest & fees` : ''}` : 'Nothing imported');
@@ -1791,6 +1793,17 @@ const BILL_PRESETS = [
   ['Mobile phone', '📱', 'monthly'], ['TV licence', '📺', 'monthly'], ['Mortgage / rent', '🏡', 'monthly'], ['Life insurance', '❤️', 'monthly'],
   ['Pet insurance', '🐾', 'monthly'], ['Childcare', '🧸', 'monthly'], ['Car tax', '🚙', 'monthly'], ['Breakdown cover', '🛠️', 'yearly'],
 ];
+// which account a bill comes out of, worked out from the statements it's been seen in
+function billAccountFromTxns(b) {
+  const seen = state.txns.filter(t => acct(t.account) || isDebtId(t.account)).filter(t => billMatch({ ...b, accountId: '' }, t)).sort((x, y) => y.date.localeCompare(x.date))[0];
+  return seen ? seen.account : '';
+}
+function fillBillAccounts() {
+  let n = 0;
+  for (const b of state.bills) if (!b.accountId && !b.toAccount) { const id = billAccountFromTxns(b); if (id) { b.accountId = id; n++; } }
+  if (n) save();
+  return n;
+}
 function billMatch(b, t) {
   if (!(t.amount > 0)) return false;
   if (b.toAccount && t.account !== b.accountId) return false;
@@ -2253,7 +2266,7 @@ function viewBills() {
   if (bills.length) {
     const groups = {};
     for (const b of bills) (groups[b.accountId || ''] = groups[b.accountId || ''] || []).push(b);
-    out += Object.entries(groups).map(([accId, list]) => `<div class="card"><div class="card-head"><h2>${accId ? esc(accountName(accId)) : 'No account set'}</h2><span class="muted small">${money(sum(list, perMonth), true)}/mo</span></div><ul class="list">${list.sort((a, b) => perMonth(b) - perMonth(a)).map(b => {
+    out += Object.entries(groups).map(([accId, list]) => `<div class="card"><div class="card-head"><h2>${accId ? esc(accountName(accId)) : 'Which account pays these?'}</h2><span class="muted small">${money(sum(list, perMonth), true)}/mo</span></div>${accId ? '' : '<p class="tiny muted" style="margin:-4px 0 6px">Tap a bill and choose “Paid from” so the right account’s forecast includes it.</p>'}<ul class="list">${list.sort((a, b) => perMonth(b) - perMonth(a)).map(b => {
       const nd = nextDue(b);
       return `<li data-act="bill-form" data-id="${b.id}"><span class="emoji">${esc(b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(b.name)}</div><div class="muted tiny">${b.toAccount ? `→ ${esc(accountName(b.toAccount))} · ` : ''}${monthsOnly(b) ? payMonthsText(b.months) : FREQ[b.freq].label}${nd ? ` · next ${fmtDay(nd)}` : ''}${b.renewal ? ` · ${b.emoji === '⚡' ? 'fixed until' : 'renews'} ${fmtDay(b.renewal)}` : ''}${b.info && b.info.owed && b.info.balance ? ` · <span class="bad">${money(b.info.balance, true)} owed</span>` : ''}</div></div><div class="right"><div class="num">${money(b.amount)}</div>${b.freq !== 'monthly' || monthsOnly(b) ? `<div class="muted tiny">${money(perMonth(b))}/mo avg</div>` : ''}</div></li>`;
     }).join('')}</ul></div>`).join('');
