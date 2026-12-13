@@ -19,6 +19,10 @@ Afterwards it shows what it **found**: salary, Child Benefit, bills and regular 
 Made a mistake? **⚙ Settings → Statements you've added → Undo** removes that statement's transactions so you can add it again.
 PDFs are read on the phone itself; nothing is uploaded. Scanned (photo) statements can't be read; use the bank's CSV download for those.
 
+**Joint and shared accounts:** a joint account is marked as shared (change it under Money → the account → Edit account). Its bills, income and low-balance warnings are tracked, but its balance and spending aren't counted as your money: not in "You have", "safe to spend", your budgets or your typical month. Plan shows a separate typical month for it, so you can see whether what's paid in covers its bills. Activity has a switch for My money / the shared account / Both.
+
+**Pots (money set aside):** open an account and tap "Set money aside" to keep track of money in it that belongs to something or someone, e.g. a child's money. A pot can top itself up from an income such as Child Benefit, and a transaction can be marked as "Paid from" the pot. Money in pots is taken off what's free to use, and you're warned before bills would eat into it.
+
 **Uploading bills** (Plan → Bills → 📄 Upload a bill): energy, water, council tax, broadband, phone, home and car insurance, as a PDF or a photo of a paper bill. It reads who it's from, what you pay and when, the estimated yearly cost, whether your account is in credit or debit, and the renewal or price-fix end date. Council tax and water plans paid over 10 months are understood, so nothing is expected in the months off. Photos and scanned PDFs are read on the phone with built-in text recognition (the `ocr` folder; a one-off download of about 7 MB the first time). Always check what was read from a photo before saving.
 
 **Passcode** (⚙ Settings): a 4–8 digit passcode. Your data and backups are then encrypted. It locks itself after a few minutes in the background.

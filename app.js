@@ -66,8 +66,8 @@ const BUILTIN_RULES = [
   [/NETFLIX|SPOTIFY|DISNEY|AMAZON PRIME|PRIME VIDEO|APPLE\.COM|ITUNES|YOUTUBE|GOOGLE ?(PLAY|ONE|STORAGE)|NOW ?TV|PLAYSTATION|XBOX|AUDIBLE|PATREON|OPENAI|CHATGPT|ANTHROPIC|CLAUDE\.AI|PUREGYM|THE GYM|GYM ?GROUP|DAZN|PARAMOUNT|CRUNCHYROLL/, 'subs'],
   [/\bTFL\b|TRAINLINE|NATIONAL RAIL|\bLNER\b|AVANTI|NORTHERN TRAINS|\bGWR\b|STAGECOACH|ARRIVA|FIRST BUS|\bUBER\b|\bBOLT\b|ADDISON LEE|PARKING|RINGGO|PAYBYPHONE|JUSTPARK|MERSEYRAIL|SCOTRAIL|TRANSPORT FOR/, 'transport'],
   [/\bSHELL\b|\bBP\b|\bESSO\b|TEXACO|\bGULF\b|JET PETROL|PETROL|HALFORDS|KWIK ?FIT|\bDVLA\b|\bMOT\b|CAR WASH|EV CHARG|PODPOINT|INSTAVOLT/, 'fuel'],
-  [/MORTGAGE|\bRENT\b|LETTINGS?\b|ESTATE AGENT|HOUSING ASSOC/, 'housing'],
-  [/BRITISH GAS|OCTOPUS|\bEDF\b|E\.ON|\bEON\b|\bOVO\b|SCOTTISH ?POWER|\bBULB\b|WATER|COUNCIL TAX|COUNCIL|VODAFONE|\bEE\b|\bO2\b|\bTHREE\b|GIFFGAFF|\bSKY\b|VIRGIN MEDIA|\bBT\b|TALKTALK|PLUSNET|TV LICEN|INSURANCE|AVIVA|ADMIRAL|DIRECT LINE|HASTINGS|LV=|CHURCHILL|VOXI|LEBARA|LYCA|\bID MOBILE\b|COMMUNITY FIBRE|HYPEROPTIC/, 'bills'],
+  [/MORTGAGE|\bRENT\b|LETTINGS?\b|ESTATE AGENT|HOUSING\b/, 'housing'],
+  [/BRITISH GAS|OCTOPUS|\bEDF\b|E\.ON|\bEON\b|\bOVO\b|SCOTTISH ?POWER|\bBULB\b|WATER|COUNCIL TAX|COUNCIL|VODAFONE|\bEE\b|\bO2\b|\bTHREE\b|GIFFGAFF|\bSKY\b|VIRGIN MEDIA|\bBT\b|TALKTALK|PLUSNET|TV LICEN|INSURANCE|AVIVA|ADMIRAL|DIRECT LINE|HASTINGS|LV=|\bLV LIFE\b|LIFE (?:INSURANCE|ASSURANCE|COVER)|LEGAL (?:&|AND) GENERAL|\b[A-Z]{1,4}DC\b|\bMBC\b|CHURCHILL|VOXI|LEBARA|LYCA|\bID MOBILE\b|COMMUNITY FIBRE|HYPEROPTIC/, 'bills'],
   [/BOOTS|SUPERDRUG|PHARMACY|DENTAL|DENTIST|OPTICIAN|SPECSAVERS|BARBER|HAIRDRESS|SALON|\bNHS\b/, 'health'],
   [/AMAZON|AMZN|EBAY|ARGOS|PRIMARK|\bNEXT\b|ASOS|SHEIN|JD SPORTS|IKEA|CURRYS|TK ?MAXX|\bH ?& ?M\b|ZARA|MATALAN|TEMU|VINTED|DUNELM|SPORTS DIRECT|SCREWFIX|B&Q|WICKES|THE RANGE|POUNDLAND|SAVERS/, 'shopping'],
   [/CINEMA|ODEON|\bVUE\b|CINEWORLD|TICKETMASTER|SEETICKETS|BET365|SKY ?BET|PADDY ?POWER|WILLIAM HILL|LADBROKES|BETFAIR|CORAL|\bSTEAM\b|NINTENDO|\bPUB\b|BOWLING/, 'fun'],
@@ -88,6 +88,7 @@ function defaultState() {
     bills: [],
     incomes: [],
     imports: [],
+    pots: [],
   };
 }
 function migrate(s) {
@@ -96,7 +97,7 @@ function migrate(s) {
   s.categories = Array.isArray(s.categories) && s.categories.length ? s.categories : d.categories;
   for (const c of d.categories) if (SYSTEM_CATS.includes(c.id) && !s.categories.find(x => x.id === c.id)) s.categories.push(c);
   s.txns = s.txns || []; s.debts = s.debts || []; s.rules = s.rules || [];
-  s.bills = s.bills || []; s.incomes = s.incomes || []; s.imports = s.imports || [];
+  s.bills = s.bills || []; s.incomes = s.incomes || []; s.imports = s.imports || []; s.pots = s.pots || [];
   const tr = s.categories.find(c => c.id === 'transfer'); if (tr && tr.name === 'Transfers (ignored)') tr.name = 'Moving money';
   if (!Array.isArray(s.accounts) || !s.accounts.length) s.accounts = d.accounts;
   for (const db of s.debts) db.log = db.log || [];
@@ -134,7 +135,10 @@ function periodFor(offset = 0) {
   const label = sd === 1 ? fmtMonth(start) : `${start.getDate()} ${MONTHS[start.getMonth()]} – ${end.getDate()} ${MONTHS[end.getMonth()]} ${end.getFullYear()}`;
   return { start: iso(start), end: iso(end), startD: start, label, short: fmtMonthShort(sd === 1 ? start : end) };
 }
-const txnsIn = p => state.txns.filter(t => t.date >= p.start && t.date <= p.end);
+const txnsIn = (p, scope = 'mine') => state.txns.filter(t => t.date >= p.start && t.date <= p.end && inScope(t, scope));
+// shared accounts (e.g. a joint account) aren't "my money": kept out of your totals, budgets and safe-to-spend
+const isShared = a => !!a && (a.shared != null ? !!a.shared : a.type === 'joint');
+const inScope = (t, scope) => scope === 'all' || (isShared(state.accounts.find(a => a.id === t.account)) ? scope === 'shared' : scope === 'mine');
 const sumKind = (tx, kind) => r2(sum(tx.filter(t => kindOf(t) === kind), t => t.amount));
 const spendCats = () => state.categories.filter(c => c.kind === 'spend');
 const totalBudget = () => r2(sum(spendCats(), c => c.budget));
@@ -174,7 +178,7 @@ const plan = (extra = 0) => simulate(activeDebts(), planBudget() + extra, state.
 const monthDate = (start, m) => new Date(start.getFullYear(), start.getMonth() + m, 1);
 
 /* ---------- categorisation ---------- */
-const NOISE = new Set(['CARD', 'PAYMENT', 'TO', 'FROM', 'POS', 'VIS', 'VISA', 'DD', 'SO', 'BGC', 'FPO', 'FPI', 'CPT', 'DEB', 'BP', 'CONTACTLESS', 'PURCHASE', 'ON', 'GB', 'GBR', 'UK', 'LTD', 'LIMITED', 'THE', 'AT', 'DEBIT', 'CREDIT', 'DIRECT', 'FASTER', 'PAYMENTS', 'APPLEPAY', 'APPLE', 'PAY', 'GOOGLE', 'CLEARED', 'REF', 'WWW', 'COM', 'CO']);
+const NOISE = new Set(['FPS', 'BACS', 'TFR', 'GIRO', 'STO', 'CARD', 'PAYMENT', 'TO', 'FROM', 'POS', 'VIS', 'VISA', 'DD', 'SO', 'BGC', 'FPO', 'FPI', 'CPT', 'DEB', 'BP', 'CONTACTLESS', 'PURCHASE', 'ON', 'GB', 'GBR', 'UK', 'LTD', 'LIMITED', 'THE', 'AT', 'DEBIT', 'CREDIT', 'DIRECT', 'FASTER', 'PAYMENTS', 'APPLEPAY', 'APPLE', 'PAY', 'GOOGLE', 'CLEARED', 'REF', 'WWW', 'COM', 'CO']);
 function merchantKey(desc) {
   const words = String(desc || '').toUpperCase().replace(/[^A-Z0-9&' ]+/g, ' ').split(/\s+/).filter(w => w.length > 1 && !/\d/.test(w) && !NOISE.has(w));
   return words.slice(0, 2).join(' ');
@@ -185,7 +189,7 @@ const MERCHANTS = [[/TESCO BANK/, 'Tesco Bank'], [/TESCO/, 'Tesco'], [/SAINSBURY
   [/AMAZON PRIME|PRIME VIDEO/, 'Amazon Prime'], [/AMAZON|AMZN/, 'Amazon'], [/NETFLIX/, 'Netflix'], [/SPOTIFY/, 'Spotify'], [/DISNEY/, 'Disney+'], [/APPLE\.COM|ITUNES/, 'Apple'], [/GOOGLE/, 'Google'], [/PAYPAL/, 'PayPal'], [/AUDIBLE/, 'Audible'], [/NOW ?TV/, 'NOW'], [/PUREGYM/, 'PureGym'],
   [/TRAINLINE/, 'Trainline'], [/\bTFL\b|TRANSPORT FOR LONDON/, 'TfL'], [/\bSHELL\b/, 'Shell'], [/\bBP\b/, 'BP'], [/\bESSO\b/, 'Esso'], [/TEXACO/, 'Texaco'], [/\bDVLA\b/, 'DVLA'], [/HALFORDS/, 'Halfords'],
   [/OCTOPUS/, 'Octopus Energy'], [/BRITISH GAS/, 'British Gas'], [/\bEDF\b/, 'EDF'], [/E\.ON|\bEON\b/, 'E.ON'], [/\bOVO\b/, 'OVO'], [/SCOTTISH ?POWER/, 'ScottishPower'], [/UNITED UTILITIES/, 'United Utilities'], [/THAMES WATER/, 'Thames Water'], [/SEVERN TRENT/, 'Severn Trent'], [/YORKSHIRE WATER/, 'Yorkshire Water'], [/ANGLIAN WATER/, 'Anglian Water'], [/WELSH WATER|DWR CYMRU/, 'Welsh Water'], [/SOUTH WEST WATER/, 'South West Water'], [/NORTHUMBRIAN WATER/, 'Northumbrian Water'],
-  [/COUNCIL TAX|\bCOUNCIL\b/, 'Council tax'], [/TV LICEN/, 'TV Licence'], [/\bSKY\b/, 'Sky'], [/VIRGIN MEDIA/, 'Virgin Media'], [/\bBT\b/, 'BT'], [/\bEE\b/, 'EE'], [/VODAFONE/, 'Vodafone'], [/\bO2\b/, 'O2'], [/GIFFGAFF/, 'giffgaff'], [/TALKTALK/, 'TalkTalk'], [/PLUSNET/, 'Plusnet'],
+  [/COUNCIL TAX|\bCOUNCIL\b|^[A-Z]{1,4}DC\b|\bMBC\b/, 'Council tax'], [/\bLV LIFE\b/, 'LV Life insurance'], [/TV LICEN/, 'TV Licence'], [/\bSKY\b/, 'Sky'], [/VIRGIN MEDIA/, 'Virgin Media'], [/\bBT\b/, 'BT'], [/\bEE\b/, 'EE'], [/VODAFONE/, 'Vodafone'], [/\bO2\b/, 'O2'], [/GIFFGAFF/, 'giffgaff'], [/TALKTALK/, 'TalkTalk'], [/PLUSNET/, 'Plusnet'],
   [/AVIVA/, 'Aviva'], [/ADMIRAL/, 'Admiral'], [/DIRECT LINE/, 'Direct Line'], [/HASTINGS/, 'Hastings Direct'], [/CHURCHILL/, 'Churchill'], [/LEGAL (&|AND) GENERAL/, 'Legal & General'],
   [/BOOTS/, 'Boots'], [/SUPERDRUG/, 'Superdrug'], [/SPECSAVERS/, 'Specsavers'], [/ARGOS/, 'Argos'], [/PRIMARK/, 'Primark'], [/\bIKEA\b/, 'IKEA'], [/EBAY/, 'eBay'], [/TK ?MAXX/, 'TK Maxx'], [/SCREWFIX/, 'Screwfix'], [/\bB ?& ?Q\b/, 'B&Q'], [/CURRYS/, 'Currys'], [/SHEIN/, 'Shein'], [/TEMU/, 'Temu'], [/VINTED/, 'Vinted'],
   [/CHILD BENEFIT/, 'Child Benefit'], [/UNIVERSAL CREDIT/, 'Universal Credit'], [/\bHMRC\b/, 'HMRC'], [/\bDWP\b/, 'DWP'], [/BARCLAYCARD/, 'Barclaycard'], [/AMERICAN EXPRESS|\bAMEX\b/, 'Amex'], [/CAPITAL ?ONE/, 'Capital One'], [/KLARNA/, 'Klarna'], [/CLEARPAY/, 'Clearpay'],
@@ -349,7 +353,7 @@ function txnItem(t) {
   const amt = k === 'income' || t.amount < 0 ? `<span class="good num">+${money(Math.abs(t.amount))}</span>` : `<span class="num">${money(t.amount)}</span>`;
   const title = txnTitle(t);
   const where = t.toAccount ? `${esc(accountName(t.account))} → ${esc(accountName(t.toAccount))}` : `${esc(c.name)}${state.accounts.length > 1 || isDebtId(t.account) ? ` · ${esc(accountName(t.account))}` : ''}`;
-  return `<li data-act="edit-txn" data-id="${t.id}"><span class="emoji">${c.emoji}</span><div class="grow"><div class="title">${esc(title)}</div><div class="muted tiny">${where}${k === 'transfer' && !t.toAccount ? ' · not spending' : ''}</div></div><div class="right">${t.toAccount ? `<span class="num">${money(t.amount)}</span>` : amt}</div></li>`;
+  return `<li data-act="edit-txn" data-id="${t.id}"><span class="emoji">${c.emoji}</span><div class="grow"><div class="title">${esc(title)}</div><div class="muted tiny">${where}${k === 'transfer' && !t.toAccount ? ' · not spending' : ''}${t.pot && state.pots.find(p => p.id === t.pot) ? ` · ${esc(state.pots.find(p => p.id === t.pot).emoji || '🫙')} ${esc(state.pots.find(p => p.id === t.pot).name)}` : ''}</div></div><div class="right">${t.toAccount ? `<span class="num">${money(t.amount)}</span>` : amt}</div></li>`;
 }
 
 /* ---------- views ---------- */
@@ -463,13 +467,13 @@ function safeWhySheet() {
       ${s.dips.map(d => `<tr><td>− ${esc(d.name)} dips before money comes in, so this much isn't free yet</td><td class="n">−${money(d.amount)}</td></tr>`).join('')}
       <tr><td><b>Safe to spend</b></td><td class="n"><b class="${s.safe < 0 ? 'bad' : 'good'}">${s.safe < 0 ? '−' : ''}${money(Math.abs(s.safe))}</b></td></tr></table>
     ${evs.length ? '<p class="tiny muted">Tap anything above to change it.</p>' : '<p class="small muted">Nothing is due before then. Add your bills in Plan so they are taken into account.</p>'}
-    <p class="tiny muted">Only counts bills, income, savings moves and debt payments you've told the app about, and the accounts you spend from (current, joint and cash). Savings aren't included.</p>
+    <p class="tiny muted">Only counts bills, income, savings moves and debt payments you've told the app about, and your own accounts you spend from (current and cash). Savings, money set aside in pots and shared accounts (like a joint account) aren't included.</p>
     <button class="btn block" data-act="close-sheet">Got it</button>`);
 }
 
 function whyLowSheet(id) {
   const a = acct(id); if (!a) return;
-  const f = forecast(a, 45), safety = Number(a.low) || 0;
+  const f = forecast(a, 45), safety = floorOf(a), potAmt = potsTotal(a.id);
   const evs = f.events.filter(e => e.date <= f.low.date);
   const firstBelow = f.series.find(x => x.bal < safety);
   const need = r2(safety - f.low.bal), days = daysBetween(todayISO(), f.low.date);
@@ -479,7 +483,7 @@ function whyLowSheet(id) {
     <table class="data">${evs.map(e => `<tr class="tap" data-act="${e.ref ? e.ref.act : ''}" data-id="${e.ref ? e.ref.id : ''}"><td>${fmtDay(e.date)}</td><td>${esc(e.label)}</td><td class="n ${e.amount > 0 ? 'good' : ''}">${e.amount > 0 ? '+' : '−'}${money(Math.abs(e.amount))}</td></tr>`).join('')}
       ${everyday ? `<tr><td></td><td>Everyday spending (about ${money(a.weekly, true)}/week)</td><td class="n">−${money(everyday)}</td></tr>` : ''}
       <tr><td></td><td><b>Lowest point</b></td><td class="n"><b class="bad">${money(f.low.bal)}</b></td></tr></table>
-    <div class="banner warn" style="margin-top:12px">To stay above your ${money(safety, true)} safety level, put about <b>${money(Math.ceil(need), true)}</b> into ${esc(a.name)} before ${fmtDay(firstBelow ? firstBelow.date : f.low.date)}.</div>
+    <div class="banner warn" style="margin-top:12px">To stay above your ${money(safety, true)} safety level${potAmt ? ` (including ${money(potAmt, true)} set aside in ${potsOf(a.id).map(p => esc(p.name)).join(' and ')})` : ''}, put about <b>${money(Math.ceil(need), true)}</b> into ${esc(a.name)} before ${fmtDay(firstBelow ? firstBelow.date : f.low.date)}.</div>
     <p class="tiny muted">If something's wrong, e.g. a bill that's really paid from another account or money in that's missing, tap it to fix it.${state.incomes.some(i => i.accountId === a.id || (i.alloc || []).some(x => x.to === a.id)) ? '' : ` No income is set up to go into ${esc(a.name)} yet; add it in Plan.`}</p>
     <div class="btn-row"><button class="btn primary" data-act="transfer-to" data-id="${a.id}">Move money in</button><button class="btn" data-act="acc-detail" data-id="${a.id}">Open account</button></div>`);
 }
@@ -517,12 +521,13 @@ function saveFound() {
 }
 
 function viewSpending() {
-  const p = periodFor(ui.offset);
-  let tx = txnsIn(p);
+  const p = periodFor(ui.offset), shared = state.accounts.filter(isShared);
+  const scope = shared.length ? (ui.scope || 'mine') : 'mine';
+  let tx = txnsIn(p, scope);
   const spent = sumKind(tx, 'spend');
   // 6-month trend ending at this period
   const bars = [];
-  for (let i = 5; i >= 0; i--) { const q = periodFor(ui.offset - i); bars.push({ x: MONTHS[(q.startD.getMonth() + (q.startD.getDate() > 1 ? 1 : 0)) % 12], label: q.label, y: sumKind(txnsIn(q), 'spend') }); }
+  for (let i = 5; i >= 0; i--) { const q = periodFor(ui.offset - i); bars.push({ x: MONTHS[(q.startD.getMonth() + (q.startD.getDate() > 1 ? 1 : 0)) % 12], label: q.label, y: sumKind(txnsIn(q, scope), 'spend') }); }
   if (ui.filterCat) tx = tx.filter(t => t.catId === ui.filterCat);
   if (ui.filterAcc) tx = tx.filter(t => t.account === ui.filterAcc || t.toAccount === ui.filterAcc);
   if (ui.search) { const q = ui.search.toUpperCase(); tx = tx.filter(t => `${t.note} ${t.desc}`.toUpperCase().includes(q)); }
@@ -531,13 +536,17 @@ function viewSpending() {
   for (const t of tx) (groups[t.date] = groups[t.date] || []).push(t);
   const filteredTotal = r2(sum(tx.filter(t => kindOf(t) === 'spend'), t => t.amount));
 
-  const all = txnsIn(p);
+  const all = txnsIn(p, scope);
   const cats = spendCats().map(c => ({ c, spent: r2(sum(all.filter(t => t.catId === c.id), t => t.amount)) })).filter(r => r.spent > 0 || r.c.budget > 0).sort((a, b) => b.spent - a.spent);
   const shownCats = ui.allCats ? cats : cats.slice(0, 5);
   const where = cats.length ? `<div class="card"><div class="card-head"><h2>Where it went</h2><button class="link small" data-act="tab" data-tab="budget">Limits</button></div>` + shownCats.map(({ c, spent: sp }) => `
       <div class="cat-row tap" data-act="filter-cat" data-id="${c.id}"><div class="row"><span class="emoji">${c.emoji}</span><div class="grow"><div class="row between"><span>${esc(c.name)}</span><span class="num">${money(sp)}${c.budget > 0 ? `<span class="muted small"> / ${money(c.budget, true)}</span>` : ''}</span></div>
       ${budgetBar(sp, c.budget)}</div></div></div>`).join('') + (cats.length > 5 ? `<button class="link small" data-act="all-cats">${ui.allCats ? 'Show fewer' : `Show all ${cats.length}`}</button>` : '') + `</div>` : '';
+  const sharedName = shared.length === 1 ? `${ACC_EMOJI[shared[0].type] || '👫'} ${esc(shared[0].name)}` : '👫 Shared';
+  const scopeBar = shared.length ? `<div class="seg" style="margin-bottom:6px"><button class="${scope === 'mine' ? 'on' : ''}" data-act="scope" data-s="mine">My money</button><button class="${scope === 'shared' ? 'on' : ''}" data-act="scope" data-s="shared">${sharedName}</button><button class="${scope === 'all' ? 'on' : ''}" data-act="scope" data-s="all">Both</button></div>
+    <p class="tiny muted" style="margin:0 0 12px">${scope === 'mine' ? 'Your own accounts and cards. Shared accounts are kept separate.' : scope === 'shared' ? 'Only what goes in and out of shared accounts.' : 'Everything together.'}</p>` : '';
   return `<button class="btn primary block" style="margin-bottom:14px" data-act="go-import">＋ Add statements (PDF or CSV)</button>
+  ${scopeBar}
   <div class="period-nav"><button data-act="period" data-d="-1" aria-label="Previous month">‹</button><div style="text-align:center"><b>${esc(p.label)}</b><div class="muted small">${money(spent)} spent</div></div><button data-act="period" data-d="1" aria-label="Next month" ${ui.offset >= 0 ? 'disabled' : ''}>›</button></div>
   ${where}
   <div class="card"><h2>Last 6 months</h2>${barChart('trend', bars, 'Spending per month for the last six months', 5)}</div>
@@ -608,13 +617,31 @@ function viewDebts() {
   return out;
 }
 
-const incomeMonthly = () => Number(state.settings.income) || r2(sum(state.incomes, perMonth));
-const movesMonthly = () => r2(sum(state.incomes, inc => sum(allocPlan(inc, inc.amount), p => p.amount) * (FREQ[inc.freq] || FREQ.monthly).perMonth));
+// "mine" = paid into / out of your own accounts; shared accounts (joint) are summed separately
+const sharedAcc = id => isShared(state.accounts.find(a => a.id === id));
+const myIncomes = () => state.incomes.filter(i => !sharedAcc(i.accountId));
+const myBills = () => state.bills.filter(b => !b.toAccount && !sharedAcc(b.accountId));
+const incomeMonthly = () => Number(state.settings.income) || r2(sum(myIncomes(), perMonth));
+const movesMonthly = () => r2(sum(myIncomes(), inc => sum(allocPlan(inc, inc.amount), p => p.amount) * (FREQ[inc.freq] || FREQ.monthly).perMonth));
+const toSharedMonthly = () => r2(sum(state.bills.filter(b => b.toAccount && sharedAcc(b.toAccount) && !sharedAcc(b.accountId)), perMonth));
+const toSavingsMonthly = () => r2(sum(state.bills.filter(b => b.toAccount && !sharedAcc(b.toAccount) && !sharedAcc(b.accountId)), perMonth));
+// money coming into an account that's really one of your own regular moves into it (seen from both statements)
+const dupOfMove = inc => state.bills.some(b => b.toAccount && b.toAccount === inc.accountId && FREQ[b.freq] === FREQ[inc.freq] && Math.abs(b.amount - inc.amount) <= Math.max(1, inc.amount * 0.02));
+function sharedMonth(a) {
+  const pots = potsOf(a.id), potInc = new Set(pots.map(p => p.incomeId).filter(Boolean));
+  const ins = [...state.incomes.filter(i => i.accountId === a.id && !dupOfMove(i)).map(i => ({ name: i.name, pm: perMonth(i), pot: potInc.has(i.id) })),
+    ...state.bills.filter(b => b.toAccount === a.id).map(b => ({ name: `From ${accountName(b.accountId)}`, pm: perMonth(b) })),
+    ...state.incomes.flatMap(i => allocPlan(i, i.amount).filter(p => p.to === a.id).map(p => ({ name: `${i.name} moved in`, pm: p.amount * (FREQ[i.freq] || FREQ.monthly).perMonth })))];
+  const outs = state.bills.filter(b => b.accountId === a.id && !b.toAccount).map(b => ({ name: b.name, pm: perMonth(b) }))
+    .concat(state.bills.filter(b => b.accountId === a.id && b.toAccount).map(b => ({ name: `To ${accountName(b.toAccount)}`, pm: perMonth(b) })));
+  const inn = r2(sum(ins.filter(x => !x.pot), x => x.pm)), potIn = r2(sum(ins.filter(x => x.pot), x => x.pm)), out = r2(sum(outs, x => x.pm));
+  return { ins, outs, inn, potIn, out, left: r2(inn - out), pots };
+}
 function budgetSummary() {
-  const budget = totalBudget(), income = incomeMonthly(), moves = movesMonthly();
+  const budget = totalBudget(), income = incomeMonthly(), moves = r2(movesMonthly() + toSavingsMonthly() + toSharedMonthly());
   const debtPlan = activeDebts().length ? planBudget() : 0;
   const spare = r2(income - budget - debtPlan - moves);
-  const billsPM = r2(sum(realBills(), perMonth));
+  const billsPM = r2(sum(myBills(), perMonth));
   return `<table class="data"><tr><td>Income${!state.settings.income && state.incomes.length ? ' <span class="muted tiny">(from your income list)</span>' : ''}</td><td class="n">${money(income)}</td></tr><tr><td>Spending budgets</td><td class="n">${money(budget)}</td></tr><tr><td>Debt payments (from your plan)</td><td class="n">${money(debtPlan)}</td></tr>${moves ? `<tr><td>Moved to savings / investments</td><td class="n">${money(moves)}</td></tr>` : ''}
     <tr><td><b>${spare >= 0 ? 'Left over' : 'Short by'}</b></td><td class="n"><b class="${spare >= 0 ? 'good' : 'bad'}">${money(Math.abs(spare))}</b></td></tr></table>
     ${income && spare < 0 ? '<p class="small bad">⚠ You’ve planned more than you earn. Trim a budget or the debt plan.</p>' : ''}
@@ -759,11 +786,16 @@ function txnSheet(id) {
     <div class="field-row"><label class="field"><span>Date</span><input type="date" id="tDate" value="${t ? t.date : todayISO()}" max="${todayISO()}"></label>
     <label class="field"><span>${t && t.toAccount ? 'From' : 'Account'}</span><select id="tAcc">${accountOptions(t ? t.account : defaultAccountId(), { cards: true })}</select></label></div>
     ${t && t.toAccount ? `<p class="small muted" style="margin-top:-4px">Moved to ${esc(accountName(t.toAccount))}</p>` : ''}
+    <div id="tPotWrap">${potPicker(t ? t.account : defaultAccountId(), t && t.pot)}</div>
     ${mk ? `<label class="check"><input type="checkbox" id="tRule"><span>Always put “${esc(mk)}” in this category</span></label>` : ''}
     ${t && t.desc ? `<p class="tiny muted">From statement: ${esc(t.desc)}</p>` : ''}
     <button class="btn primary block" data-act="save-txn">Save</button>
     ${t ? '<button class="btn danger block" data-act="del-txn">Delete</button>' : ''}`,
     panel => { if (!t) setTimeout(() => $('#tAmt', panel).focus(), 60); });
+}
+function potPicker(accId, sel) {
+  const pots = potsOf(accId);
+  return pots.length ? `<label class="field"><span>Paid from</span><select id="tPot"><option value="">${esc(accountName(accId))} (general)</option>${pots.map(p => `<option value="${p.id}" ${p.id === sel ? 'selected' : ''}>${esc(p.emoji || '🫙')} ${esc(p.name)}</option>`).join('')}</select></label>` : '';
 }
 function chipsHTML() {
   const s = ui.sheet;
@@ -778,7 +810,7 @@ function saveTxn() {
   const signed = s.isIn ? -amt : amt;
   if (s.id) {
     const t = state.txns.find(x => x.id === s.id);
-    Object.assign(t, { amount: t.toAccount ? amt : signed, catId: s.catId, note: $('#tNote').value.trim(), date, account: $('#tAcc').value });
+    Object.assign(t, { amount: t.toAccount ? amt : signed, catId: s.catId, note: $('#tNote').value.trim(), date, account: $('#tAcc').value, pot: ($('#tPot') && $('#tPot').value) || undefined });
     if ($('#tRule') && $('#tRule').checked) {
       const mk = merchantKey(t.desc);
       state.rules = state.rules.filter(r => r.match !== mk); state.rules.unshift({ id: uid(), match: mk, catId: s.catId });
@@ -786,7 +818,7 @@ function saveTxn() {
       toast(`Rule saved${n ? ` · ${n} other${n > 1 ? 's' : ''} updated` : ''}`);
     } else toast('Saved');
   } else {
-    return addManualTxn({ date, amount: signed, catId: s.catId, note: $('#tNote').value.trim(), account: $('#tAcc').value }, s.isIn);
+    return addManualTxn({ date, amount: signed, catId: s.catId, note: $('#tNote').value.trim(), account: $('#tAcc').value, pot: ($('#tPot') && $('#tPot').value) || undefined }, s.isIn);
   }
   save(); closeSheet(); render();
 }
@@ -1270,10 +1302,10 @@ async function pdfLines(file) {
 }
 function matchDatePrefix(text) {
   const t = text.trim(); let m;
-  if ((m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?=\s|$)\s*(.*)$/))) return { d: +m[1], mo: +m[2], y: +m[3], rest: m[4] };
+  if ((m = t.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{2,4})(?=\s|$)\s*(.*)$/))) return +m[1] >= 1 && +m[1] <= 31 && +m[2] >= 1 && +m[2] <= 12 ? { d: +m[1], mo: +m[2], y: +m[3], rest: m[4] } : null;
   if ((m = t.match(/^(\d{1,2})(?:st|nd|rd|th)?[\s-]?([A-Za-z]{3,9})\.?(?:[\s-](\d{4}|\d{2}))?(?=\s|$)\s*(.*)$/))) {
     const w = m[2].toUpperCase(), mo = MON3[w.slice(0, 3)];
-    if (mo && (w.length === 3 || w === 'SEPT' || MONTHS_LONG.some(n => n.toUpperCase() === w))) return { d: +m[1], mo, y: m[3] ? +m[3] : null, rest: m[4] };
+    if (mo && +m[1] >= 1 && +m[1] <= 31 && (w.length === 3 || w === 'SEPT' || MONTHS_LONG.some(n => n.toUpperCase() === w))) return { d: +m[1], mo, y: m[3] ? +m[3] : null, rest: m[4] };
   }
   if ((m = t.match(/^([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:,?\s+(\d{4}))?(?=\s|$)\s*(.*)$/)) && MON3[m[1].toUpperCase()]) return { d: +m[2], mo: MON3[m[1].toUpperCase()], y: m[3] ? +m[3] : null, rest: m[4] };
   return null;
@@ -1285,6 +1317,7 @@ const COLS = {
   amt: /^amount|amount\s?\(|^value|^£$|transaction amount/i,
 };
 const BANKS = ['Barclaycard', 'Barclays', 'Lloyds', 'Halifax', 'Bank of Scotland', 'NatWest', 'Royal Bank of Scotland', 'Ulster Bank', 'HSBC', 'first direct', 'Santander', 'Nationwide', 'Monzo', 'Starling', 'TSB', 'Metro Bank', 'Co-operative Bank', 'Virgin Money', 'Chase', 'Revolut', 'American Express', 'Capital One', 'Vanquis', 'Aqua', 'MBNA', 'Tesco Bank', "Sainsbury's Bank", 'NewDay', 'Zopa', 'Marbles', 'Fluid', 'Jaja', 'Danske', 'Yorkshire Building Society', 'Coventry Building Society', 'Skipton', 'Kroo', 'Atom Bank', 'Trading 212', 'Vanguard', 'Hargreaves Lansdown'];
+const SORT_BANKS = [['040004', 'Monzo'], ['040075', 'Revolut'], ['608371', 'Starling'], ['608407', 'Chase'], ['07', 'Nationwide'], ['82', 'Virgin Money'], ['05', 'Virgin Money'], ['20', 'Barclays'], ['40', 'HSBC'], ['11', 'Halifax'], ['09', 'Santander'], ['30', 'Lloyds']];
 async function parsePdfStatement(file, pagesIn) {
   const pages = pagesIn || await pdfLines(file);
   const lines = pages.flat();
@@ -1304,6 +1337,7 @@ async function parsePdfStatement(file, pagesIn) {
   const idText = heads + '\n' + legal;
   const sc = idText.match(/sort\s*code[:\s]*(\d{2}[-\s]?\d{2}[-\s]?\d{2})/i) || full.match(/sort\s*code[:\s]*(\d{2}[-\s]?\d{2}[-\s]?\d{2})/i) || heads.match(/\b(\d{2}-\d{2}-\d{2})\b(?!-)/);
   meta.sortCode = sc ? sc[1].replace(/\D/g, '') : '';
+  if (!meta.bank && meta.sortCode) meta.bank = (SORT_BANKS.find(([p]) => meta.sortCode.startsWith(p)) || [])[1] || '';
   const an = full.match(/account\s*(?:number|no\.?)[:\s]*(\d{8})\b/i) || (meta.sortCode ? heads.match(/\d{2}[-\s]?\d{2}[-\s]?\d{2}\D{1,20}(\d{8})\b/) : null);
   meta.accNo = an ? an[1] : '';
   const cd = heads.match(/(?:[\dX*•]{4}[\s-]?){3}(\d{4})\b/) || full.match(/card[^\n]{0,30}?(?:ending|ends)\s*(?:in\s*)?[:\s]*(\d{4})\b/i) || heads.match(/(?:\*{3,}|X{4}|•{3,})\s?(\d{4})\b/);
@@ -1336,6 +1370,10 @@ async function parsePdfStatement(file, pagesIn) {
     return x;
   };
 
+  // statements that mark money out with a minus and leave money in unsigned
+  let negN = 0, posN = 0;
+  for (const r of lines) { const mc = r.cells.filter(c => MONEY_RE.test(c.s.trim())); if (mc.length >= 2 && matchDatePrefix(r.text) == null) { const m = moneyVal(mc[0].s); if (m.neg) negN++; else if (!m.cr) posN++; } else if (mc.length >= 2) { const m = moneyVal(mc[0].s); if (m.neg) negN++; else if (!m.cr) posN++; } }
+  const signedStyle = !isCard && negN >= 2 && posN >= 1;
   // walk the lines, page by page, inside transaction tables
   const out = [];
   let cols = null, curDate = null, prevBal = null, pending = null, last = null, lastIdx = -9, sawHeader = false;
@@ -1358,6 +1396,7 @@ async function parsePdfStatement(file, pagesIn) {
       if (!moneyCells.length) {
         if (sawHeader && !cols) return; // outside a table on this page
         if (dm && desc) pending = desc;
+        else if (last && idx - lastIdx === 1 && /^(?:M\s+|\d{3}\s+)?(?:(?:Utilities|Earnings|Transfer|Other|Direct Debit|Giro|Standing Order|Card Payment|Bills|Shopping|Groceries|Eating Out|Entertainment|Transport|Income|General|Holidays|Personal Care|Family|Charity|Savings|Cash|Fees|M)\s*)+$/i.test(desc)) { last.type = desc.replace(/^(M|\d{3})\s+/i, ''); }
         else if (last && idx - lastIdx === 1 && desc && desc.length < 60 && !/page \d|continued|statement|sort code|account/i.test(desc)) last.desc = (last.desc + ' ' + desc).trim();
         else if (curDate && desc && desc.length < 60 && (cols || !sawHeader) && !/page \d|continued|statement|sort code|account/i.test(desc)) pending = desc;
         return;
@@ -1375,6 +1414,7 @@ async function parsePdfStatement(file, pagesIn) {
       }
       let value = null; // positive = money out
       if (outAmt != null || inAmt != null) value = (outAmt || 0) - (inAmt || 0);
+      else if (amt && signedStyle) value = amt.neg ? amt.v : -amt.v;
       else if (amt) {
         if (bal != null && prevBal != null && Math.abs(Math.abs(bal - prevBal) - amt.v) < 0.015) value = r2(prevBal - bal) * (isCard ? -1 : 1);
         else if (amt.cr) value = -amt.v;
@@ -1389,7 +1429,7 @@ async function parsePdfStatement(file, pagesIn) {
       out.push(last); lastIdx = idx; pending = null;
     });
   }
-  if (meta.closing == null) { const wb = out.filter(t => t.balance != null); if (wb.length) meta.closing = wb[wb.length - 1].balance; }
+  if (meta.closing == null) { const wb = out.filter(t => t.balance != null); if (wb.length) { const newestFirst = wb[0].date > wb[wb.length - 1].date; meta.closing = newestFirst ? wb[0].balance : wb[wb.length - 1].balance; } }
   meta.lastDate = out.reduce((m, t) => t.date > m ? t.date : m, '');
   const fp = meta.card ? `card:${meta.card}` : meta.accNo ? `acc:${meta.sortCode}${meta.accNo.slice(-4)}` : '';
   return { rows: out, meta, fp };
@@ -1870,12 +1910,12 @@ const realBills = () => state.bills.filter(b => !b.toAccount);
 /* payday and "safe to spend" */
 function nextPayday() {
   const today = todayISO();
-  const main = [...state.incomes].sort((a, b) => perMonth(b) - perMonth(a))[0];
+  const main = [...(myIncomes().length ? myIncomes() : state.incomes)].sort((a, b) => perMonth(b) - perMonth(a))[0];
   if (main) { const d = occurrences(main, addDaysISO(today, 1), addDaysISO(today, 400))[0]; if (d) return { date: d, name: main.name }; }
   const p = periodFor(0);
   return { date: addDaysISO(p.end, 1), name: '' };
 }
-const spendingAccounts = () => state.accounts.filter(a => forecastable(a) && a.anchor);
+const spendingAccounts = () => state.accounts.filter(a => forecastable(a) && a.anchor && !isShared(a));
 function safeToSpend() {
   const accs = spendingAccounts(); if (!accs.length) return null;
   const pay = nextPayday(), today = todayISO(), days = Math.max(1, daysBetween(today, pay.date));
@@ -1884,7 +1924,7 @@ function safeToSpend() {
     const f = forecast(a, days, { noSpend: true });
     const win = f.series.filter(x => x.date < pay.date);
     const low = Math.min(...(win.length ? win : f.series.slice(0, 1)).map(x => x.bal));
-    const bal = balanceOf(a), b = Number(a.low) || 0;
+    const bal = balanceOf(a), b = floorOf(a);
     have += bal; buffer += b; safe += low - b;
     let o = 0, i = 0;
     for (const e of f.events.filter(e => e.date < pay.date)) { events.push({ ...e, account: a.name }); if (e.amount < 0) o += -e.amount; else i += e.amount; }
@@ -1907,7 +1947,7 @@ function forecast(a, days = 60, opts = {}) {
   }
   for (const inc of state.incomes) for (const d of occurrences(inc, from, end)) {
     if (d <= today && state.txns.some(t => t.catId === inc.catId && t.date >= addDaysISO(d, -4))) continue;
-    if (inc.accountId === a.id) push(d, inc.amount, `${inc.name} (expected)`, 'income', { act: 'inc-form', id: inc.id });
+    if (inc.accountId === a.id && !dupOfMove(inc) && !potsOf(a.id).some(p => p.incomeId === inc.id)) push(d, inc.amount, `${inc.name} (expected)`, 'income', { act: 'inc-form', id: inc.id });
     for (const p of allocPlan(inc, inc.amount)) {
       if (inc.accountId === a.id) push(d, -p.amount, `${inc.name} → ${accountName(p.to)}`, 'move', { act: 'inc-form', id: inc.id });
       if (p.to === a.id) push(d, p.amount, `${inc.name} moved in`, 'move', { act: 'inc-form', id: inc.id });
@@ -1933,16 +1973,71 @@ function forecast(a, days = 60, opts = {}) {
     series.push({ date: d, bal });
     if (!low || bal < low.bal) low = { date: d, bal };
   }
-  return { series, low, events: ev, start: startBal, warn: low.bal < (Number(a.low) || 0) };
+  return { series, low, events: ev, start: startBal, warn: low.bal < floorOf(a) };
 }
 const forecastable = a => ['current', 'joint', 'cash'].includes(a.type);
+const floorOf = a => r2((Number(a.low) || 0) + potsTotal(a.id));
+
+/* ---------- pots: money set aside inside an account (e.g. a child's money kept in the joint account) ---------- */
+const potsOf = accId => (state.pots || []).filter(p => p.accountId === accId);
+const potIncome = p => p.incomeId && state.incomes.find(i => i.id === p.incomeId);
+const potTopUps = p => { const inc = potIncome(p); return inc ? state.txns.filter(t => t.catId === inc.catId && t.account === p.accountId && t.amount < 0 && t.date > p.since) : []; };
+const potSpends = p => state.txns.filter(t => t.pot === p.id);
+const potBalance = p => r2((Number(p.start) || 0) + sum(p.entries || [], e => e.amount) + sum(potTopUps(p), t => -t.amount) - sum(potSpends(p), t => t.amount));
+const potsTotal = accId => r2(sum(potsOf(accId), p => Math.max(0, potBalance(p))));
+function potSheet(id) {
+  const p = state.pots.find(x => x.id === id); if (!p) return;
+  const inc = potIncome(p);
+  const rows = [...potTopUps(p).map(t => ({ date: t.date, label: `${inc.name} came in`, amount: -t.amount })),
+    ...potSpends(p).map(t => ({ date: t.date, label: txnTitle(t), amount: -t.amount, act: 'edit-txn', id: t.id })),
+    ...(p.entries || []).map(e => ({ date: e.date, label: e.note || (e.amount > 0 ? 'Added' : 'Taken out'), amount: e.amount }))].sort((a, b) => b.date.localeCompare(a.date));
+  openSheet(`<h2>${esc(p.emoji || '🫙')} ${esc(p.name)}</h2>
+    <div class="muted small">Set aside in ${esc(accountName(p.accountId))}</div><div class="hero-num num">${money(potBalance(p))}</div>
+    <p class="tiny muted" style="margin-top:2px">${inc ? `Goes up automatically when ${esc(inc.name)} arrives in ${esc(accountName(p.accountId))}. ` : ''}To spend from it, open a transaction and choose “Paid from: ${esc(p.name)}”.</p>
+    <div class="btn-row"><button class="btn primary" data-act="pot-entry" data-id="${p.id}" data-dir="1">Add money</button><button class="btn" data-act="pot-entry" data-id="${p.id}" data-dir="-1">Take money out</button></div>
+    <h3>History</h3>${rows.length ? `<table class="data">${rows.slice(0, 40).map(r => `<tr ${r.act ? `class="tap" data-act="${r.act}" data-id="${r.id}"` : ''}><td>${fmtDay(r.date)}</td><td>${esc(r.label)}</td><td class="n ${r.amount > 0 ? 'good' : ''}">${r.amount > 0 ? '+' : '−'}${money(Math.abs(r.amount))}</td></tr>`).join('')}</table>` : `<p class="small muted">Nothing since ${fmtDay(p.since)}.</p>`}
+    <button class="btn block" style="margin-top:12px" data-act="pot-form" data-id="${p.id}">Edit</button>`);
+}
+function potForm(id, accId) {
+  const p = id ? state.pots.find(x => x.id === id) : { name: '', emoji: '🧒', accountId: accId || (state.accounts.find(isShared) || state.accounts[0]).id, incomeId: (state.incomes.find(i => /child benefit/i.test(i.name)) || {}).id || '' };
+  openSheet(`<h2>${id ? 'Edit' : 'Set money aside'}</h2>
+    <p class="small muted" style="margin-top:0">A pot is money kept inside an account for something or someone, e.g. a child's money or a holiday fund. The app takes it off what's free to spend and warns you before bills would eat into it.</p>
+    <div class="field-row" style="grid-template-columns:70px 1fr"><label class="field"><span>Emoji</span><input type="text" id="pEmoji" value="${esc(p.emoji || '🫙')}" maxlength="4" style="text-align:center"></label><label class="field"><span>Name</span><input type="text" id="pName" value="${esc(p.name)}" placeholder="e.g. Kids' money, Holiday"></label></div>
+    <div class="field-row"><label class="field"><span>Kept in</span><select id="pAcc">${accountOptions(p.accountId)}</select></label>
+    <label class="field"><span>In it right now (£)</span><input type="text" inputmode="decimal" id="pAmt" value="${id ? potBalance(p).toFixed(2) : ''}" placeholder="0.00"></label></div>
+    <label class="field"><span>Top it up automatically with</span><select id="pInc"><option value="">— nothing, I'll add money myself —</option>${state.incomes.map(i => `<option value="${i.id}" ${i.id === p.incomeId ? 'selected' : ''}>${esc(i.emoji || '💰')} ${esc(i.name)} (${money(i.amount)})</option>`).join('')}</select></label>
+    ${state.incomes.length ? '' : '<p class="tiny muted" style="margin-top:-6px">No income set up yet. Add Child Benefit in Plan → Money coming in (or add the statement it arrives in) and it can top this up automatically.</p>'}
+    <button class="btn primary block" data-act="save-pot" data-id="${id || ''}">Save</button>
+    ${id ? `<button class="btn danger block" data-act="del-pot" data-id="${id}">Delete pot</button>` : ''}`);
+}
+function savePot(id) {
+  const name = $('#pName').value.trim(); if (!name) return toast('Give it a name');
+  const amt = r2(parseMoney($('#pAmt').value)) || 0;
+  const fields = { name, emoji: $('#pEmoji').value.trim() || '🫙', accountId: $('#pAcc').value, incomeId: $('#pInc').value };
+  let p = id && state.pots.find(x => x.id === id);
+  if (p) { Object.assign(p, fields); const diff = r2(amt - potBalance(p)); if (Math.abs(diff) > 0.004) (p.entries = p.entries || []).push({ date: todayISO(), amount: diff, note: 'Corrected' }); }
+  else { p = { id: uid(), ...fields, start: amt, since: todayISO(), entries: [] }; state.pots.push(p); }
+  save(); render(); potSheet(p.id); toast('Saved');
+}
+function potEntrySheet(id, dir) {
+  const p = state.pots.find(x => x.id === id);
+  openSheet(`<h2>${dir > 0 ? 'Add to' : 'Take out of'} ${esc(p.name)}</h2>
+    <div class="amount-wrap"><span>£</span><input class="amount-input num" id="peAmt" type="text" inputmode="decimal" placeholder="0.00" aria-label="Amount"></div>
+    <label class="field"><span>Note</span><input type="text" id="peNote" placeholder="${dir > 0 ? 'e.g. birthday money' : 'e.g. school shoes'}"></label>
+    <label class="field"><span>Date</span><input type="date" id="peDate" value="${todayISO()}"></label>
+    <p class="tiny muted">This only changes the pot, not the account. If the spending is in an imported statement, tag that transaction instead (open it and choose “Paid from”).</p>
+    <button class="btn primary block" data-act="save-pot-entry" data-id="${id}" data-dir="${dir}">Save</button>`, panel => setTimeout(() => $('#peAmt', panel).focus(), 60));
+}
 
 /* ---------- money (accounts & income) view ---------- */
 function viewMoney() {
-  const assets = r2(sum(state.accounts, balanceOf)), owed = r2(sum(activeDebts(), d => d.balance));
+  const mine = state.accounts.filter(a => !isShared(a)), shared = state.accounts.filter(isShared);
+  const assets = r2(sum(mine, balanceOf)), owed = r2(sum(activeDebts(), d => d.balance));
   let out = `<div class="card"><div class="row between"><div><div class="muted small">You have</div><div class="big-num num">${money(assets, true)}</div></div><div class="right"><div class="muted small">You owe</div><div class="big-num num ${owed ? 'bad' : ''}">${money(owed, true)}</div></div></div>
-    <div class="divider"></div><div class="row between small"><span class="muted">Overall (what you have minus what you owe)</span><b class="num ${assets - owed < 0 ? 'bad' : ''}">${money(assets - owed, true)}</b></div></div>`;
-  out += `<h2 class="section">Accounts</h2>` + state.accounts.map(accountCard).join('');
+    <div class="divider"></div><div class="row between small"><span class="muted">Overall (what you have minus what you owe)</span><b class="num ${assets - owed < 0 ? 'bad' : ''}">${money(assets - owed, true)}</b></div>
+    ${shared.length ? `<div class="row between small" style="margin-top:6px"><span class="muted">Shared accounts (not counted above)</span><span class="num">${money(sum(shared, balanceOf), true)}</span></div>` : ''}</div>`;
+  out += `<h2 class="section">${shared.length ? 'Your accounts' : 'Accounts'}</h2>` + mine.map(accountCard).join('');
+  if (shared.length) out += `<h2 class="section">Shared accounts</h2><p class="tiny muted" style="margin:-4px 0 10px">Tracked for bills and warnings, but not counted as your money.</p>` + shared.map(accountCard).join('');
   out += `<button class="btn block" data-act="acc-form" style="margin-bottom:22px">＋ Add an account</button>`;
   out += `<h2 class="section">Cards & loans</h2>`;
   const ad = activeDebts();
@@ -1966,6 +2061,8 @@ function accountCard(a) {
       : `<span class="muted">✓ Lowest in the next 60 days: <b class="num" style="color:var(--text)">${money(f.low.bal, true)}</b> on ${fmtDay(f.low.date)}</span>`}</div>`;
   }
   const upd = a.anchor ? `checked ${fmtDay(a.anchor.date)}` : 'balance not set';
+  const pots = potsOf(a.id);
+  if (pots.length) fc = `<div class="small" style="margin-top:8px">${pots.map(p => `<span class="pot-chip">${esc(p.emoji || '🫙')} ${esc(p.name)} <b class="num">${money(potBalance(p), true)}</b></span>`).join(' ')}<span class="muted"> · free to use ${money(balanceOf(a) - potsTotal(a.id), true)}</span></div>` + fc;
   return `<div class="card debt-card" data-act="acc-detail" data-id="${a.id}"><div class="row between"><div class="row" style="min-width:0"><span class="emoji">${ACC_EMOJI[a.type] || '🏦'}</span><div style="min-width:0"><b>${esc(a.name)}</b><div class="muted tiny">${ACC_TYPES[a.type]} · ${upd}</div></div></div><div class="big-num num ${bal < 0 ? 'bad' : ''}">${money(bal, true)}</div></div>${fc}</div>`;
 }
 function incomeRow(inc) {
@@ -1982,7 +2079,7 @@ function accountDetail(id) {
     const f = forecast(a, 60);
     const pts = f.series.filter((_, i) => i % 2 === 0 || i === f.series.length - 1).map(s => ({ x: fmtDay(s.date), label: fmtDay(s.date), y: s.bal }));
     const ev30 = f.events.filter(e => e.date <= addDaysISO(todayISO(), 30));
-    fc = `<h3>Next 60 days</h3>${f.warn ? `<div class="banner warn">⚠ Could drop to <b>${money(f.low.bal)}</b> on ${fmtDay(f.low.date)}, below your ${money(Number(a.low) || 0, true)} safety level.</div>` : `<p class="small muted" style="margin:0">✓ Lowest point: <b class="num" style="color:var(--text)">${money(f.low.bal)}</b> on ${fmtDay(f.low.date)}</p>`}
+    fc = `<h3>Next 60 days</h3>${f.warn ? `<div class="banner warn">⚠ Could drop to <b>${money(f.low.bal)}</b> on ${fmtDay(f.low.date)}, below your ${money(floorOf(a), true)} safety level${potsTotal(a.id) ? ' (including money set aside)' : ''}.</div>` : `<p class="small muted" style="margin:0">✓ Lowest point: <b class="num" style="color:var(--text)">${money(f.low.bal)}</b> on ${fmtDay(f.low.date)}</p>`}
       ${lineChart('accfc', pts, 'Forecast balance for the next 60 days')}
       <p class="tiny muted">Includes bills, expected income, planned moves and debt payments linked to this account${a.weekly ? `, plus about ${money(a.weekly, true)}/week everyday spending` : ''}.</p>
       ${ev30.length ? `<table class="data"><tr><th>Next 30 days</th><th></th><th class="n">£</th></tr>${ev30.slice(0, 20).map(e => `<tr><td>${fmtDay(e.date)}</td><td>${esc(e.label)}</td><td class="n ${e.amount > 0 ? 'good' : ''}">${e.amount > 0 ? '+' : ''}${money(e.amount)}</td></tr>`).join('')}</table>` : ''}`;
@@ -1992,6 +2089,11 @@ function accountDetail(id) {
     <div class="muted small">Balance</div><div class="hero-num num ${bal < 0 ? 'bad' : ''}">${money(bal)}</div>
     <p class="tiny muted" style="margin-top:2px">${a.anchor ? `Last checked against the bank ${fmtDay(a.anchor.date)}; updated since from transactions you've added or imported.` : 'Set the balance so the app can keep it up to date.'}</p>
     <div class="btn-row"><button class="btn primary" data-act="acc-balance" data-id="${id}">Update balance</button><button class="btn" data-act="transfer" data-id="${id}">Move money</button></div>
+    ${isShared(a) ? '<p class="tiny muted">👫 Shared account: not counted as your money.</p>' : ''}
+    <h3>Set aside in this account</h3>
+    ${potsOf(id).length ? `<ul class="list">${potsOf(id).map(p => `<li data-act="pot" data-id="${p.id}"><span class="emoji">${esc(p.emoji || '🫙')}</span><div class="grow"><div class="title">${esc(p.name)}</div><div class="muted tiny">${potIncome(p) ? `topped up by ${esc(potIncome(p).name)}` : 'added by hand'}</div></div><div class="num">${money(potBalance(p))}</div></li>`).join('')}</ul>
+      <div class="row between small" style="margin:6px 0"><span class="muted">Free to use</span><b class="num">${money(bal - potsTotal(id))}</b></div>` : '<p class="tiny muted" style="margin:0 0 6px">Keep track of money in here that belongs to something or someone, e.g. a child\'s money.</p>'}
+    <button class="btn block" data-act="pot-form" data-acc="${id}">＋ Set money aside</button>
     ${fc}
     <h3>Recent activity</h3>${recent.length ? `<ul class="list">${recent.map(txnItem).join('')}</ul>` : '<p class="muted small">Nothing yet. Import a statement for this account or add transactions with +.</p>'}
     <button class="btn block" style="margin-top:12px" data-act="acc-form" data-id="${id}">Edit account</button>`);
@@ -2007,6 +2109,7 @@ function accountForm(id) {
     <div class="field-row"><label class="field"><span>Warn me if it could drop below (£)</span><input type="text" inputmode="decimal" id="aLow" value="${a.low != null ? a.low : ''}"></label>
     <label class="field"><span>Everyday spending from it (£/week)</span><input type="text" inputmode="decimal" id="aWeekly" value="${a.weekly || ''}" placeholder="${guess ? guess.toFixed(0) : '0'}"></label></div>
     <p class="tiny muted" style="margin-top:-6px">Weekly spending is for things that aren't bills (food shop, fuel…) so the forecast is realistic.${guess ? ` Recent average from this account: about ${money(guess, true)}/week.` : ''}</p>
+    <label class="check"><input type="checkbox" id="aShared" ${isShared(a) ? 'checked' : ''}><span>Shared account (e.g. a joint account): track it, but don't count it as my money</span></label>
     <label class="check"><input type="checkbox" id="aDef" ${defaultAccountId() === id ? 'checked' : ''}><span>Use this account by default when I tap +</span></label>
     <button class="btn primary block" data-act="save-acc" data-id="${id || ''}">Save</button>
     ${id && state.accounts.length > 1 ? `<button class="btn danger block" data-act="del-acc" data-id="${id}">Delete or merge account</button>` : ''}`);
@@ -2014,7 +2117,7 @@ function accountForm(id) {
 function saveAccount(id) {
   const name = $('#aName').value.trim(); if (!name) return toast('Give it a name');
   const balRaw = $('#aBal').value.trim(), bal = r2(parseMoney(balRaw));
-  const fields = { name, type: $('#aType').value, low: r2(parseMoney($('#aLow').value)) || 0, weekly: r2(parseMoney($('#aWeekly').value)) || 0 };
+  const fields = { name, type: $('#aType').value, low: r2(parseMoney($('#aLow').value)) || 0, weekly: r2(parseMoney($('#aWeekly').value)) || 0, shared: $('#aShared').checked };
   let a = id && acct(id);
   if (a) Object.assign(a, fields); else { a = { id: 'a' + uid(), ...fields }; state.accounts.push(a); }
   if (balRaw && isFinite(bal) && (!a.anchor || Math.abs(bal - balanceOf(a)) > 0.004)) a.anchor = { amount: bal, date: todayISO(), at: Date.now() };
@@ -2096,18 +2199,30 @@ function allocSheet(txnId) {
 
 /* ---------- plan view ---------- */
 function viewPlan() {
-  const income = incomeMonthly(), bills = r2(sum(realBills(), perMonth)), debts = activeDebts().length ? planBudget() : 0, moves = movesMonthly(), limits = totalBudget();
-  const left = r2(income - bills - debts - moves);
-  let out = `<div class="card"><h2>A typical month</h2>`;
+  const shared = state.accounts.filter(isShared);
+  const income = incomeMonthly(), bills = r2(sum(myBills(), perMonth)), debts = activeDebts().length ? planBudget() : 0, moves = r2(movesMonthly() + toSavingsMonthly()), toShared = toSharedMonthly(), limits = totalBudget();
+  const left = r2(income - bills - debts - moves - toShared);
+  let out = `<div class="card"><h2>A typical month${shared.length ? ' (your money)' : ''}</h2>`;
   if (!income && !bills) out += `<p class="small muted" style="margin-top:0">Add your income and bills below (or add statements and let the app find them) to see how your month adds up.</p>`;
   else out += `<table class="data plan-table"><tr><td>Money coming in</td><td class="n good">+${money(income)}</td></tr>
       <tr><td>Bills & regular payments</td><td class="n">−${money(bills)}</td></tr>
       ${debts ? `<tr><td>Paying off debts</td><td class="n">−${money(debts)}</td></tr>` : ''}
       ${moves ? `<tr><td>Into savings & investments</td><td class="n">−${money(moves)}</td></tr>` : ''}
+      ${toShared ? `<tr><td>Into ${shared.length === 1 ? esc(shared[0].name) : 'shared accounts'}</td><td class="n">−${money(toShared)}</td></tr>` : ''}
       <tr><td><b>Left for everything else</b></td><td class="n"><b class="${left < 0 ? 'bad' : ''}">${left < 0 ? '−' : ''}${money(Math.abs(left))}</b></td></tr></table>
     <p class="small" style="margin-bottom:0">${left < 0 ? `<span class="bad">More goes out than comes in, by ${money(-left, true)} a month.</span> Look at the bills below, or the debt plan.` : `That's about <b>${money(left / (52 / 12), true)} a week</b> for food, fuel, fun and everything else.`}
     ${limits ? ` Your spending limits add up to ${money(limits, true)}.` : ''} <button class="link small" data-act="tab" data-tab="budget">${limits ? 'Change limits' : 'Set spending limits'}</button></p>`;
   out += `</div>`;
+  for (const a of shared) {
+    const m = sharedMonth(a); if (!m.ins.length && !m.outs.length) continue;
+    out += `<div class="card"><h2>${ACC_EMOJI[a.type] || '👫'} ${esc(a.name)}: a typical month</h2>
+      <table class="data plan-table">${m.ins.filter(x => !x.pot).map(x => `<tr><td>${esc(x.name)}</td><td class="n good">+${money(x.pm)}</td></tr>`).join('')}
+        <tr><td>Bills & payments from it</td><td class="n">−${money(m.out)}</td></tr>
+        <tr><td><b>${m.left < 0 ? 'Short by' : 'Spare'}</b></td><td class="n"><b class="${m.left < 0 ? 'bad' : 'good'}">${money(Math.abs(m.left))}</b></td></tr></table>
+      <p class="small" style="margin-bottom:0">${m.left < 0 ? `<span class="bad">The bills come to ${money(-m.left, true)} a month more than goes in.</span> Paying in a bit more each month would cover it.` : `Comfortably covers its bills, with about ${money(m.left, true)} a month to spare.`}
+      ${m.potIn ? ` ${m.ins.filter(x => x.pot).map(x => esc(x.name)).join(' and ')} (${money(m.potIn, true)} a month) isn't counted, because it's set aside in ${m.pots.filter(p => p.incomeId).map(p => esc(p.name)).join(' and ')}.` : ''}
+      Not counted as your money.</p></div>`;
+  }
   out += `<h2 class="section">Money coming in</h2><div class="card">` +
     (state.incomes.length ? state.incomes.map(incomeRow).join('') : `<p class="small muted" style="margin-top:0">Salary, Child Benefit and so on. Say where each should go (e.g. Child Benefit → Kids savings) and the app reminds you to move it.</p>`) +
     `<button class="btn block" data-act="inc-form" style="margin-top:10px">＋ Add income</button></div>`;
@@ -2122,7 +2237,7 @@ function viewBills() {
   for (const b of renewalsSoon()) out += `<div class="banner warn">🔔 <b>${esc(b.name)}</b> renews ${dueText(b.renewal)} (${fmtDay(b.renewal)}). Worth comparing quotes before it auto-renews.</div>`;
   const pm = r2(sum(realBills(), perMonth)), up = upcomingBills(30), dueSum = r2(sum(up.filter(u => !u.paid && !u.b.toAccount), u => u.b.amount));
   if (bills.length) {
-    out += `<div class="card"><div class="row between"><div><div class="muted small">Bills cost you about</div><div class="hero-num num">${money(pm, true)}</div><div class="muted small">a month · ${money(pm * 12, true)} a year</div></div>
+    out += `<div class="card"><div class="row between"><div><div class="muted small">Bills add up to about</div><div class="hero-num num">${money(pm, true)}</div><div class="muted small">a month · ${money(pm * 12, true)} a year</div></div>
       <div class="right"><div class="muted small">Due next 30 days</div><div class="big-num num">${money(dueSum, true)}</div></div></div></div>`;
   } else {
     out += `<div class="card"><h2>Your household bills</h2><p class="small muted" style="margin-top:0">Add each bill once: water, energy, council tax, insurance… The app then shows what's coming up, warns if an account could run low, and reminds you before insurance renews. Upload a bill below (a PDF, or a photo of a paper bill), or tap one to type it in:</p>
@@ -2261,6 +2376,13 @@ const actions = {
   'imp-back': () => { ui.imp.step = 'map'; render(); },
   'imp-commit': commitImport,
   'acc-detail': el => accountDetail(el.dataset.id),
+  scope: el => { ui.scope = el.dataset.s; ui.filterAcc = ''; ui.filterCat = ''; render(); },
+  pot: el => potSheet(el.dataset.id),
+  'pot-form': el => potForm(el.dataset.id, el.dataset.acc),
+  'save-pot': el => savePot(el.dataset.id),
+  'del-pot': el => { const p = state.pots.find(x => x.id === el.dataset.id); if (!confirm(`Delete ${p.name}? The money stays in the account; it just isn't set aside any more.`)) return; state.pots = state.pots.filter(x => x !== p); state.txns.forEach(t => { if (t.pot === p.id) delete t.pot; }); save(); closeSheet(); render(); },
+  'pot-entry': el => potEntrySheet(el.dataset.id, +el.dataset.dir),
+  'save-pot-entry': el => { const p = state.pots.find(x => x.id === el.dataset.id), v = r2(parseMoney($('#peAmt').value)); if (!(v > 0)) return toast('Enter an amount'); (p.entries = p.entries || []).push({ date: $('#peDate').value || todayISO(), amount: v * +el.dataset.dir, note: $('#peNote').value.trim() }); save(); render(); potSheet(p.id); },
   'acc-form': el => accountForm(el.dataset.id),
   'save-acc': el => saveAccount(el.dataset.id),
   'del-acc': el => removeSheet(el.dataset.id),
@@ -2321,6 +2443,7 @@ document.addEventListener('change', e => {
   if (el.id === 'impFile' && el.files.length) return handleImportFiles([...el.files]);
   if (el.id === 'restoreFile' && el.files[0]) return restoreData(el.files[0]);
   if (el.id === 'billFile' && el.files.length) { const f = [...el.files]; el.value = ''; return handleBillFiles(f); }
+  if (el.id === 'tAcc' && $('#tPotWrap')) $('#tPotWrap').innerHTML = potPicker(el.value);
   const fn = changes[el.dataset.change]; if (fn) fn(el);
 });
 let searchTimer;

@@ -1,5 +1,5 @@
 // Offline support: serve the app from cache, refresh the cache in the background.
-const CACHE = 'finance-tracker-v7';
+const CACHE = 'finance-tracker-v8';
 const ASSETS = ['./', './index.html', './styles.css', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './maskable-512.png', './pdf.min.mjs', './pdf.worker.min.mjs'];
 
 self.addEventListener('install', e => {
