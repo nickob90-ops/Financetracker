@@ -79,11 +79,14 @@ const BUILTIN_RULES = [
 function defaultState() {
   return {
     version: 1,
-    settings: { monthStartDay: 1, income: 0, lastBackup: null, strategy: 'avalanche', planBudget: null, lastCat: 'groceries' },
+    settings: { monthStartDay: 1, income: 0, lastBackup: null, strategy: 'avalanche', planBudget: null, lastCat: 'groceries', defaultAccount: 'main', dismissed: [] },
     categories: DEFAULT_CATS.map(c => ({ ...c, budget: 0 })),
+    accounts: [{ id: 'main', name: 'My current account', type: 'current', low: 100, weekly: 0 }],
     txns: [],
     debts: [],
     rules: [],
+    bills: [],
+    incomes: [],
   };
 }
 function migrate(s) {
@@ -92,7 +95,11 @@ function migrate(s) {
   s.categories = Array.isArray(s.categories) && s.categories.length ? s.categories : d.categories;
   for (const c of d.categories) if (SYSTEM_CATS.includes(c.id) && !s.categories.find(x => x.id === c.id)) s.categories.push(c);
   s.txns = s.txns || []; s.debts = s.debts || []; s.rules = s.rules || [];
+  s.bills = s.bills || []; s.incomes = s.incomes || [];
+  if (!Array.isArray(s.accounts) || !s.accounts.length) s.accounts = d.accounts;
   for (const db of s.debts) db.log = db.log || [];
+  const ids = new Set([...s.accounts.map(a => a.id), ...s.debts.map(x => x.id)]);
+  for (const t of s.txns) if (!t.account || !ids.has(t.account)) t.account = s.accounts[0].id;
   return s;
 }
 function load() {
@@ -105,7 +112,7 @@ function save() {
   catch (e) { toast('Could not save — storage is full. Export a backup.'); }
 }
 
-const ui = { tab: 'home', offset: 0, filterCat: '', search: '', imp: null, sheet: null };
+const ui = { tab: 'home', offset: 0, filterCat: '', filterAcc: '', search: '', imp: null, sheet: null };
 const charts = {};
 
 const cat = id => state.categories.find(c => c.id === id) || state.categories.find(c => c.id === 'other');
@@ -188,13 +195,14 @@ function toast(msg) {
 function setTab(tab) { ui.tab = tab; if (tab !== 'spending') ui.offset = 0; render(); window.scrollTo(0, 0); }
 
 function render() {
-  const views = { home: viewHome, spending: viewSpending, debts: viewDebts, budget: viewBudget, more: viewMore, import: viewImport, rules: viewRules };
-  const titles = { home: 'Finance Tracker', spending: 'Spending', debts: 'Debts', budget: 'Budget', more: 'More', import: 'Import statement', rules: 'Category rules' };
+  const views = { home: viewHome, spending: viewSpending, money: viewMoney, bills: viewBills, debts: viewDebts, budget: viewBudget, more: viewMore, import: viewImport, rules: viewRules };
+  const titles = { home: 'Finance Tracker', spending: 'Spending', money: 'Accounts & income', bills: 'Bills', debts: 'Debts', budget: 'Budget', more: 'Settings & tools', import: 'Import statement', rules: 'Category rules' };
   for (const k in charts) delete charts[k];
   $('#view').innerHTML = (views[ui.tab] || viewHome)();
   $('#title').textContent = titles[ui.tab];
   $('#subtitle').textContent = ['home', 'budget'].includes(ui.tab) ? periodFor(0).label : '';
-  $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab || (ui.tab === 'import' || ui.tab === 'rules') && b.dataset.tab === 'more'));
+  $$('.tabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ui.tab));
+  $('#menuBtn').classList.toggle('on', ['more', 'import', 'rules', 'budget'].includes(ui.tab));
   $('#fab').classList.toggle('hidden', ui.tab === 'import');
   bindCharts();
 }
@@ -224,11 +232,14 @@ function niceMax(v) {
 function lineChart(id, pts, ariaLabel) {
   const W = 340, H = 170, L = 44, R = 10, T = 12, B = 22;
   const max = niceMax(Math.max(1, ...pts.map(p => p.y)));
+  const lo = Math.min(0, ...pts.map(p => p.y)), min = lo < 0 ? -niceMax(-lo) : 0;
   const xs = i => L + (pts.length < 2 ? 0 : i * (W - L - R) / (pts.length - 1));
-  const ys = v => T + (H - T - B) * (1 - v / max);
+  const ys = v => T + (H - T - B) * (max - v) / (max - min);
   const line = pts.map((p, i) => `${i ? 'L' : 'M'}${xs(i).toFixed(1)},${ys(p.y).toFixed(1)}`).join('');
   const area = `${line}L${xs(pts.length - 1).toFixed(1)},${ys(0)}L${xs(0)},${ys(0)}Z`;
-  const grid = [0, 0.5, 1].map(f => { const y = ys(max * f).toFixed(1); return `<line class="grid" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text class="axis" x="${L - 6}" y="${+y + 3.5}" text-anchor="end">${moneyShort(max * f)}</text>`; }).join('');
+  const ticks = min < 0 ? [min, 0, max] : [0, max / 2, max];
+  const fmtTick = v => (v < 0 ? '-' : '') + moneyShort(Math.abs(v));
+  const grid = ticks.map(v => { const y = ys(v).toFixed(1); return `<line class="grid" x1="${L}" x2="${W - R}" y1="${y}" y2="${y}"/><text class="axis" x="${L - 6}" y="${+y + 3.5}" text-anchor="end">${fmtTick(v)}</text>`; }).join('');
   const xi = pts.length > 2 ? [0, Math.floor((pts.length - 1) / 2), pts.length - 1] : pts.map((_, i) => i);
   const xl = xi.map((i, k) => `<text class="axis" x="${xs(i)}" y="${H - 6}" text-anchor="${k === 0 ? 'start' : k === xi.length - 1 ? 'end' : 'middle'}">${esc(pts[i].x)}</text>`).join('');
   charts[id] = { type: 'line', pts, xs, ys, W };
@@ -296,7 +307,8 @@ function txnItem(t) {
   const c = cat(t.catId), k = c.kind;
   const amt = k === 'income' || t.amount < 0 ? `<span class="good num">+${money(Math.abs(t.amount))}</span>` : `<span class="num">${money(t.amount)}</span>`;
   const title = t.note || t.desc || c.name;
-  return `<li data-act="edit-txn" data-id="${t.id}"><span class="emoji">${c.emoji}</span><div class="grow"><div class="title">${esc(title)}</div><div class="muted tiny">${esc(c.name)}${k === 'transfer' ? ' · not counted' : ''}</div></div><div class="right">${amt}</div></li>`;
+  const where = t.toAccount ? `${esc(accountName(t.account))} → ${esc(accountName(t.toAccount))}` : `${esc(c.name)}${state.accounts.length > 1 || isDebtId(t.account) ? ` · ${esc(accountName(t.account))}` : ''}`;
+  return `<li data-act="edit-txn" data-id="${t.id}"><span class="emoji">${c.emoji}</span><div class="grow"><div class="title">${esc(title)}</div><div class="muted tiny">${where}${k === 'transfer' && !t.toAccount ? ' · not counted' : ''}</div></div><div class="right">${t.toAccount ? `<span class="num">${money(t.amount)}</span>` : amt}</div></li>`;
 }
 
 /* ---------- views ---------- */
@@ -308,11 +320,12 @@ function viewHome() {
   const daysLeft = Math.max(1, daysBetween(todayISO(), p.end) + 1);
   let out = '';
 
-  if (!state.txns.length && !state.debts.length && !budget) {
-    out += `<div class="card"><h2>Welcome 👋</h2><p class="muted small" style="margin-top:0">Three quick steps to get going. Everything you enter stays on this phone.</p>
-      <div class="btn-row" style="flex-direction:column"><button class="btn" data-act="tab" data-tab="budget">1 · Set your monthly budget</button><button class="btn" data-act="tab" data-tab="debts">2 · Add your debts</button><button class="btn" data-act="go-import">3 · Import a bank statement (CSV)</button></div>
+  if (!state.txns.length && !state.debts.length && !budget && !state.bills.length) {
+    out += `<div class="card"><h2>Welcome 👋</h2><p class="muted small" style="margin-top:0">A few steps to get going. Everything you enter stays on this phone.</p>
+      <div class="btn-row" style="flex-direction:column"><button class="btn" data-act="tab" data-tab="money">1 · Add your accounts & income</button><button class="btn" data-act="tab" data-tab="bills">2 · Add your bills</button><button class="btn" data-act="tab" data-tab="debts">3 · Add your debts</button><button class="btn" data-act="tab" data-tab="budget">4 · Set a spending budget</button><button class="btn" data-act="go-import">5 · Import bank statements (CSV)</button></div>
       <p class="muted small">After that, tap <b>+</b> whenever you spend something.</p></div>`;
   }
+  out += homeAlerts();
 
   const lb = state.settings.lastBackup;
   if (state.txns.length > 15 && (!lb || daysBetween(lb, todayISO()) > 30)) {
@@ -330,9 +343,12 @@ function viewHome() {
   } else {
     out += `<p class="small muted">No budget set yet. <button class="link" data-act="tab" data-tab="budget">Set one</button> to see what's left to spend.</p>`;
   }
+  if (budget > 0) out += `<div class="right"><button class="link small" data-act="tab" data-tab="budget">Edit budget</button></div>`;
   out += `</div>`;
 
   out += `<div class="stats"><div class="stat"><div class="label">Money in</div><div class="value num good">${money(income, true)}</div></div><div class="stat"><div class="label">Paid to debts</div><div class="value num">${money(debtPaid, true)}</div></div><div class="stat"><div class="label">Interest & fees</div><div class="value num ${interestTx > 0 ? 'bad' : ''}">${money(interestTx)}</div></div></div>`;
+
+  out += homeMoneyCards();
 
   // Debts summary
   const ad = activeDebts();
@@ -366,6 +382,7 @@ function viewSpending() {
   const bars = [];
   for (let i = 5; i >= 0; i--) { const q = periodFor(ui.offset - i); bars.push({ x: MONTHS[(q.startD.getMonth() + (q.startD.getDate() > 1 ? 1 : 0)) % 12], label: q.label, y: sumKind(txnsIn(q), 'spend') }); }
   if (ui.filterCat) tx = tx.filter(t => t.catId === ui.filterCat);
+  if (ui.filterAcc) tx = tx.filter(t => t.account === ui.filterAcc || t.toAccount === ui.filterAcc);
   if (ui.search) { const q = ui.search.toUpperCase(); tx = tx.filter(t => `${t.note} ${t.desc}`.toUpperCase().includes(q)); }
   tx.sort((a, b) => b.date.localeCompare(a.date) || (b.created || 0) - (a.created || 0));
   const groups = {};
@@ -377,7 +394,8 @@ function viewSpending() {
   <div class="card">
     <div class="field-row"><select data-change="filter-cat" aria-label="Filter by category"><option value="">All categories</option>${state.categories.map(c => `<option value="${c.id}" ${ui.filterCat === c.id ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}</select>
     <input type="search" placeholder="Search…" value="${esc(ui.search)}" data-input="search" aria-label="Search"></div>
-    ${ui.filterCat || ui.search ? `<p class="small muted">${tx.length} matching · ${money(filteredTotal)} spent</p>` : ''}
+    ${state.accounts.length > 1 || cardDebts().length ? `<select style="margin-top:10px" data-change="filter-acc" aria-label="Filter by account">${accountOptions(ui.filterAcc, { cards: true, none: 'All accounts & cards' })}</select>` : ''}
+    ${ui.filterCat || ui.search || ui.filterAcc ? `<p class="small muted">${tx.length} matching · ${money(filteredTotal)} spent</p>` : ''}
     ${tx.length ? Object.keys(groups).map(d => `<div class="day-head">${fmtDay(d)}</div><ul class="list">${groups[d].map(txnItem).join('')}</ul>`).join('') : '<p class="muted">Nothing here yet.</p>'}
   </div>`;
 }
@@ -440,19 +458,23 @@ function viewDebts() {
   return out;
 }
 
+const incomeMonthly = () => Number(state.settings.income) || r2(sum(state.incomes, perMonth));
+const movesMonthly = () => r2(sum(state.incomes, inc => sum(allocPlan(inc, inc.amount), p => p.amount) * (FREQ[inc.freq] || FREQ.monthly).perMonth));
 function budgetSummary() {
-  const budget = totalBudget(), income = Number(state.settings.income) || 0;
+  const budget = totalBudget(), income = incomeMonthly(), moves = movesMonthly();
   const debtPlan = activeDebts().length ? planBudget() : 0;
-  const spare = r2(income - budget - debtPlan);
-  return `<table class="data"><tr><td>Income</td><td class="n">${money(income)}</td></tr><tr><td>Spending budgets</td><td class="n">${money(budget)}</td></tr><tr><td>Debt payments (from your plan)</td><td class="n">${money(debtPlan)}</td></tr>
+  const spare = r2(income - budget - debtPlan - moves);
+  const billsPM = r2(sum(state.bills, perMonth));
+  return `<table class="data"><tr><td>Income${!state.settings.income && state.incomes.length ? ' <span class="muted tiny">(from your income list)</span>' : ''}</td><td class="n">${money(income)}</td></tr><tr><td>Spending budgets</td><td class="n">${money(budget)}</td></tr><tr><td>Debt payments (from your plan)</td><td class="n">${money(debtPlan)}</td></tr>${moves ? `<tr><td>Moved to savings / investments</td><td class="n">${money(moves)}</td></tr>` : ''}
     <tr><td><b>${spare >= 0 ? 'Left over' : 'Short by'}</b></td><td class="n"><b class="${spare >= 0 ? 'good' : 'bad'}">${money(Math.abs(spare))}</b></td></tr></table>
     ${income && spare < 0 ? '<p class="small bad">⚠ You’ve planned more than you earn. Trim a budget or the debt plan.</p>' : ''}
-    ${income && spare > 0 && activeDebts().length ? `<p class="small muted">Tip: put some of that ${money(spare, true)} towards debts — see the “What if” table on the Debts tab.</p>` : ''}`;
+    ${income && spare > 0 && activeDebts().length ? `<p class="small muted">Tip: put some of that ${money(spare, true)} towards debts — see the “What if” table on the Debts tab.</p>` : ''}
+    ${billsPM ? `<p class="small muted">Your bills add up to about ${money(billsPM, true)}/month. Make sure the Bills, Rent/mortgage and Subscriptions budgets cover them.</p>` : ''}`;
 }
 function viewBudget() {
   const cats = spendCats(), income = Number(state.settings.income) || 0;
   return `<div class="card"><h2>Monthly overview</h2>
-    <label class="field"><span>Take-home income per month</span><input type="text" inputmode="decimal" value="${income ? income.toFixed(2) : ''}" placeholder="0.00" data-change="income"></label>
+    <label class="field"><span>Take-home income per month${state.incomes.length ? ' (leave blank to use your income list)' : ''}</span><input type="text" inputmode="decimal" value="${income ? income.toFixed(2) : ''}" placeholder="${state.incomes.length ? r2(sum(state.incomes, perMonth)).toFixed(2) : '0.00'}" data-change="income"></label>
     <div id="budgetSummary">${budgetSummary()}</div></div>
   <div class="card"><h2>Budget per category</h2><p class="small muted" style="margin-top:-4px">Leave at 0 to track a category without a limit.</p>
     ${cats.map(c => `<div class="cat-row row"><span class="emoji">${c.emoji}</span><button class="link grow" style="text-align:left;color:inherit;font-weight:400" data-act="cat-form" data-id="${c.id}">${esc(c.name)}</button>
@@ -467,12 +489,13 @@ function viewBudget() {
 }
 
 function viewMore() {
-  return `<div class="card"><h2>Statements</h2><p class="small muted" style="margin-top:0">Import a CSV export from your bank or card. It skips anything already imported and auto-sorts it into categories.</p>
+  return `<div class="card"><h2>Budget</h2><p class="small muted" style="margin-top:0">Monthly spending limits per category, and the day your month starts.</p><button class="btn block" data-act="tab" data-tab="budget">Edit budget</button></div>
+  <div class="card"><h2>Statements</h2><p class="small muted" style="margin-top:0">Import a CSV export from your bank or card. It skips anything already imported and auto-sorts it into categories.</p>
     <button class="btn primary block" data-act="go-import">Import a statement</button>
     <button class="btn block" style="margin-top:8px" data-act="tab" data-tab="rules">Category rules (${state.rules.length})</button></div>
   <div class="card"><h2>Backup</h2><p class="small muted" style="margin-top:0">Your data lives only on this phone. If you clear Chrome's data or lose the phone, it's gone — so save a backup now and then (e.g. to Google Drive).</p>
     <div class="btn-row"><button class="btn" data-act="export">Save backup</button><button class="btn" data-act="restore">Restore backup</button></div>
-    <p class="tiny muted">${state.settings.lastBackup ? 'Last backup: ' + fmtDay(state.settings.lastBackup) : 'No backup yet.'} · ${state.txns.length} transactions, ${state.debts.length} debts</p>
+    <p class="tiny muted">${state.settings.lastBackup ? 'Last backup: ' + fmtDay(state.settings.lastBackup) : 'No backup yet.'} · ${state.txns.length} transactions, ${state.accounts.length} accounts, ${state.bills.length} bills, ${state.debts.length} debts</p>
     <input type="file" id="restoreFile" accept=".json,application/json" hidden></div>
   <div class="card"><h2>Install on your phone</h2>
     ${deferredInstall ? '<button class="btn primary block" data-act="install">Install Finance Tracker</button>' : '<p class="small muted" style="margin:0">In Chrome, tap the ⋮ menu → <b>Add to Home screen</b> → <b>Install</b>. It then opens like a normal app and works offline. Long-press the icon for a quick “Add spend” shortcut.</p>'}</div>
@@ -506,7 +529,9 @@ function txnSheet(id) {
     <div class="amount-wrap"><span>£</span><input class="amount-input num" id="tAmt" type="text" inputmode="decimal" placeholder="0.00" value="${t ? Math.abs(t.amount).toFixed(2) : ''}" autocomplete="off" aria-label="Amount"></div>
     <div class="chips" id="tChips">${chipsHTML()}</div>
     <label class="field"><span>Note</span><input type="text" id="tNote" value="${esc(t ? t.note || '' : '')}" placeholder="${esc(t && t.desc ? t.desc : 'What was it? (optional)')}"></label>
-    <label class="field"><span>Date</span><input type="date" id="tDate" value="${t ? t.date : todayISO()}" max="${todayISO()}"></label>
+    <div class="field-row"><label class="field"><span>Date</span><input type="date" id="tDate" value="${t ? t.date : todayISO()}" max="${todayISO()}"></label>
+    <label class="field"><span>${t && t.toAccount ? 'From' : 'Account'}</span><select id="tAcc">${accountOptions(t ? t.account : defaultAccountId(), { cards: true })}</select></label></div>
+    ${t && t.toAccount ? `<p class="small muted" style="margin-top:-4px">Moved to ${esc(accountName(t.toAccount))}</p>` : ''}
     ${mk ? `<label class="check"><input type="checkbox" id="tRule"><span>Always put “${esc(mk)}” in this category</span></label>` : ''}
     ${t && t.desc ? `<p class="tiny muted">From statement: ${esc(t.desc)}</p>` : ''}
     <button class="btn primary block" data-act="save-txn">Save</button>
@@ -526,7 +551,7 @@ function saveTxn() {
   const signed = s.isIn ? -amt : amt;
   if (s.id) {
     const t = state.txns.find(x => x.id === s.id);
-    Object.assign(t, { amount: signed, catId: s.catId, note: $('#tNote').value.trim(), date });
+    Object.assign(t, { amount: t.toAccount ? amt : signed, catId: s.catId, note: $('#tNote').value.trim(), date, account: $('#tAcc').value });
     if ($('#tRule') && $('#tRule').checked) {
       const mk = merchantKey(t.desc);
       state.rules = state.rules.filter(r => r.match !== mk); state.rules.unshift({ id: uid(), match: mk, catId: s.catId });
@@ -534,7 +559,7 @@ function saveTxn() {
       toast(`Rule saved${n ? ` · ${n} other${n > 1 ? 's' : ''} updated` : ''}`);
     } else toast('Saved');
   } else {
-    state.txns.push({ id: uid(), date, amount: signed, catId: s.catId, note: $('#tNote').value.trim(), source: 'manual', created: Date.now() });
+    state.txns.push({ id: uid(), date, amount: signed, catId: s.catId, note: $('#tNote').value.trim(), account: $('#tAcc').value, source: 'manual', created: Date.now() });
     if (!s.isIn) state.settings.lastCat = s.catId;
     const c = cat(s.catId);
     const p = periodFor(0);
@@ -557,6 +582,8 @@ function debtForm(id) {
     <label class="field"><span>Interest rate (APR %)</span><input type="text" inputmode="decimal" id="dApr" value="${d.apr != null ? d.apr : ''}" placeholder="e.g. 24.9"></label></div>
     <div class="field-row"><label class="field"><span>Minimum payment (£/mo)</span><input type="text" inputmode="decimal" id="dMin" value="${v('minPayment')}"></label>
     <label class="field"><span>What I actually pay (£/mo)</span><input type="text" inputmode="decimal" id="dPay" value="${v('payment')}" placeholder="same as minimum"></label></div>
+    <div class="field-row"><label class="field"><span>Paid from</span><select id="dAcc">${accountOptions(d.accountId, { none: '— not set —' })}</select></label>
+    <label class="field"><span>Payment day of month</span><input type="text" inputmode="numeric" id="dDay" value="${d.payDay || ''}" placeholder="e.g. 15"></label></div>
     <details ${d.promoEnd ? 'open' : ''}><summary class="small muted" style="margin-bottom:10px">0% / promo rate (optional)</summary>
     <div class="field-row"><label class="field"><span>Promo rate (%)</span><input type="text" inputmode="decimal" id="dPApr" value="${d.promoApr != null ? d.promoApr : '0'}"></label>
     <label class="field"><span>Promo ends</span><input type="date" id="dPEnd" value="${d.promoEnd || ''}"></label></div></details>
@@ -569,7 +596,7 @@ function saveDebt(id) {
   if (!name) return toast('Give it a name');
   if (!(bal >= 0)) return toast('Enter the balance');
   if (!(apr >= 0)) return toast('Enter the APR (0 if interest-free)');
-  const fields = { name, type: $('#dType').value, balance: bal, apr, minPayment: min, payment: payRaw ? r2(parseMoney(payRaw)) : null, promoApr: parseMoney($('#dPApr').value) || 0, promoEnd: $('#dPEnd').value || '' };
+  const fields = { name, type: $('#dType').value, balance: bal, apr, minPayment: min, payment: payRaw ? r2(parseMoney(payRaw)) : null, promoApr: parseMoney($('#dPApr').value) || 0, promoEnd: $('#dPEnd').value || '', accountId: $('#dAcc').value, payDay: Math.min(31, Math.max(0, parseInt($('#dDay').value, 10) || 0)) || null };
   if (id) { const d = state.debts.find(x => x.id === id); Object.assign(d, fields); d.startBalance = Math.max(d.startBalance || 0, bal); }
   else state.debts.push({ id: uid(), ...fields, startBalance: bal, created: todayISO(), log: [{ id: uid(), date: todayISO(), kind: 'start', balance: bal }] });
   state.settings.planBudget = null; // recalc plan from payments
@@ -599,6 +626,7 @@ function debtPaySheet(id) {
   openSheet(`<h2>Payment to ${esc(d.name)}</h2>
     <div class="amount-wrap"><span>£</span><input class="amount-input num" id="pAmt" type="text" inputmode="decimal" value="${plannedPayment(d) ? plannedPayment(d).toFixed(2) : ''}" aria-label="Amount"></div>
     <label class="field"><span>Date</span><input type="date" id="pDate" value="${todayISO()}"></label>
+    <label class="field"><span>Paid from</span><select id="pAcc">${accountOptions(d.accountId || defaultAccountId())}</select></label>
     <label class="check"><input type="checkbox" id="pTxn" checked><span>Also add it to my spending log as a debt repayment (untick if you'll import it from a bank statement)</span></label>
     <button class="btn primary block" data-act="save-pay" data-id="${id}">Save payment</button>`, p => setTimeout(() => $('#pAmt', p).select(), 60));
 }
@@ -607,7 +635,7 @@ function savePay(id) {
   if (!(amt > 0)) return toast('Enter an amount');
   d.balance = r2(Math.max(0, d.balance - amt));
   d.log.push({ id: uid(), date, kind: 'payment', amount: amt, balance: d.balance });
-  if ($('#pTxn').checked) state.txns.push({ id: uid(), date, amount: amt, catId: 'debtpay', note: `Payment to ${d.name}`, source: 'manual', created: Date.now() });
+  if ($('#pTxn').checked) state.txns.push({ id: uid(), date, amount: amt, catId: 'debtpay', note: `Payment to ${d.name}`, account: $('#pAcc').value, source: 'manual', created: Date.now() });
   save(); closeSheet(); render(); toast(d.balance === 0 ? `🎉 ${d.name} cleared!` : `${d.name}: ${money(d.balance)} left`);
 }
 function debtStmtSheet(id, pre = {}) {
@@ -690,12 +718,13 @@ function guessMapping(header, rows) {
   const used = new Set();
   let date = find([/^transaction date$/, /^date$/, /date/], /time/);
   if (date < 0) { date = rows[0] ? rows[0].findIndex(c => parseDate(c)) : -1; if (date >= 0) used.add(date); }
+  const balance = find([/^balance$/, /running balance/, /balance/], /available|previous|opening/);
   const amount = find([/^amount$/, /^amount ?\(gbp\)$/, /^value$/, /amount/, /value/], /local|balance|currency|debit|credit|paid|money|out|in\b/);
   const debit = amount >= 0 ? -1 : find([/debit/, /paid out/, /money out/, /withdraw/, /^out$/]);
   const credit = amount >= 0 ? -1 : find([/credit/, /paid in/, /money in/, /deposit/, /^in$/]);
   let desc = find([/^name$/, /^description$/, /transaction description/, /description/, /narrative/, /details/, /merchant/, /payee/, /memo/, /reference/, /counter ?party/]);
   if (desc < 0) desc = header.findIndex((_, j) => !used.has(j) && rows.slice(0, 5).some(r => r[j] && parseAmount(r[j]) === null && !parseDate(r[j])));
-  return { date, desc, amount, debit, credit };
+  return { date, desc, amount, debit, credit, balance };
 }
 async function readFileText(file) {
   const buf = await file.arrayBuffer();
@@ -718,15 +747,15 @@ async function handleImportFile(file) {
   else { const n = Math.max(...rows.map(r => r.length)); header = Array.from({ length: n }, (_, i) => `Column ${i + 1}`); data = rows.filter(r => r.some(c => parseDate(c))); }
   data = data.filter(r => r.length > 1);
   const map = guessMapping(header, data);
-  const acct = ui.imp.account;
-  const isCard = acct !== 'bank';
-  ui.imp = { ...ui.imp, step: 'map', fileName: file.name, header, data, map, outPositive: isCard };
+  ui.imp = { ...ui.imp, step: 'map', fileName: file.name, header, data, map, outPositive: isDebtId(ui.imp.account) };
   render();
 }
 function importRows() {
   const { data, map, outPositive, account } = ui.imp;
-  const isCard = account !== 'bank';
+  const isCard = isDebtId(account);
   const existing = new Set(state.txns.map(t => t.key).filter(Boolean));
+  const manual = state.txns.filter(t => t.source === 'manual' && (t.account === account || t.toAccount === account));
+  const usedManual = new Set();
   const seen = {};
   const out = [];
   for (const r of data) {
@@ -739,16 +768,19 @@ function importRows() {
     const base = `${account}|${date}|${amt.toFixed(2)}|${desc.toUpperCase().replace(/\s+/g, ' ').slice(0, 40)}`;
     seen[base] = (seen[base] || 0) + 1;
     const key = `${base}#${seen[base]}`;
-    out.push({ key, date, amount: amt, desc, catId: categorise(desc, amt < 0, isCard), include: !existing.has(key), dup: existing.has(key) });
+    const dup = existing.has(key);
+    const m = dup ? null : manual.find(t => !usedManual.has(t.id) && Math.abs(flowFor(t, account) + amt) < 0.005 && Math.abs(daysBetween(t.date, date)) <= 4);
+    if (m) usedManual.add(m.id);
+    out.push({ key, date, amount: amt, desc, catId: categorise(desc, amt < 0, isCard), include: !dup && !m, dup, manual: !!m });
   }
   return out.sort((a, b) => b.date.localeCompare(a.date));
 }
 function viewImport() {
-  const imp = ui.imp || (ui.imp = { step: 'pick', account: 'bank' });
+  const imp = ui.imp || (ui.imp = { step: 'pick', account: defaultAccountId() });
   if (imp.step === 'pick') {
     return `<div class="card"><h2>1 · Which account is this from?</h2>
-      <select data-change="imp-account"><option value="bank">Current / bank account</option>${state.debts.map(d => `<option value="${d.id}" ${imp.account === d.id ? 'selected' : ''}>${esc(d.name)} (${esc(d.type || 'debt')})</option>`).join('')}</select>
-      <p class="small muted">Picking a credit card means interest and fees on it are logged against that debt, and payments onto the card aren't counted twice.</p></div>
+      <select data-change="imp-account">${state.accounts.map(a => `<option value="${a.id}" ${imp.account === a.id ? 'selected' : ''}>${ACC_EMOJI[a.type] || '🏦'} ${esc(a.name)}</option>`).join('')}${state.debts.map(d => `<option value="${d.id}" ${imp.account === d.id ? 'selected' : ''}>💳 ${esc(d.name)} (${esc(d.type || 'debt')})</option>`).join('')}</select>
+      <p class="small muted">Import each account separately (yours, the joint account, each card). Picking a credit card means interest on it is logged against that debt, and payments onto the card aren't counted twice. <button class="link" data-act="acc-form">Add an account</button></p></div>
       <div class="card"><h2>2 · Choose the CSV file</h2>
       <label class="btn primary block" for="impFile">Choose statement file</label><input type="file" id="impFile" accept=".csv,text/csv,text/comma-separated-values,application/vnd.ms-excel,text/plain" hidden>
       <details style="margin-top:12px"><summary class="small muted">Where do I get a CSV?</summary><div class="small muted">
@@ -765,6 +797,7 @@ function viewImport() {
       <label class="field"><span>Date</span><select data-change="imp-map" data-k="date">${opt(imp.map.date)}</select></label>
       <label class="field"><span>Description</span><select data-change="imp-map" data-k="desc">${opt(imp.map.desc)}</select></label>
       <label class="field"><span>Amount (one column)</span><select data-change="imp-map" data-k="amount">${opt(imp.map.amount)}</select></label>
+      ${acct(imp.account) ? `<label class="field"><span>Balance (optional, keeps the account balance right)</span><select data-change="imp-map" data-k="balance">${opt(imp.map.balance)}</select></label>` : ''}
       ${imp.map.amount < 0 ? `<div class="field-row"><label class="field"><span>Money out column</span><select data-change="imp-map" data-k="debit">${opt(imp.map.debit)}</select></label><label class="field"><span>Money in column</span><select data-change="imp-map" data-k="credit">${opt(imp.map.credit)}</select></label></div>`
         : `<label class="field"><span>In this file, spending shows as…</span><select data-change="imp-sign"><option value="0" ${!imp.outPositive ? 'selected' : ''}>Negative, e.g. -12.50 (most bank accounts)</option><option value="1" ${imp.outPositive ? 'selected' : ''}>Positive, e.g. 12.50 (most credit cards)</option></select></label>`}
       <h3>Preview</h3>
@@ -773,19 +806,20 @@ function viewImport() {
       <div class="btn-row"><button class="btn" data-act="imp-restart">Back</button><button class="btn primary" data-act="imp-review" ${rows.length ? '' : 'disabled'}>Next</button></div></div>`;
   }
   if (imp.step === 'review') {
-    const rows = imp.rows, fresh = rows.filter(r => !r.dup), dups = rows.length - fresh.length;
+    const rows = imp.rows, fresh = rows.filter(r => !r.dup), dups = rows.length - fresh.length, man = rows.filter(r => r.manual).length;
     const inc = rows.filter(r => r.include);
     const spendT = r2(sum(inc.filter(r => cat(r.catId).kind === 'spend'), r => r.amount));
     const intT = r2(sum(inc.filter(r => r.catId === 'interest'), r => r.amount));
     const shown = rows.slice(0, 400);
     return `<div class="card"><h2>Review</h2>
       <p class="small" style="margin-top:0"><b>${fresh.length}</b> new transaction${fresh.length === 1 ? '' : 's'}${dups ? `, <span class="muted">${dups} already imported (skipped)</span>` : ''}.</p>
+      ${man ? `<p class="small muted">${man} look like things you already added by hand, so they're unticked. Tick them if they're different.</p>` : ''}
       <p class="small muted">Spending: ${money(spendT)} · Interest & fees: <span class="${intT ? 'bad' : ''}">${money(intT)}</span> · In “Other”: ${inc.filter(r => r.catId === 'other').length}</p>
       <p class="tiny muted">Change a category and similar ones change too — and it'll remember for next time.</p>
       <button class="btn primary block" data-act="imp-commit" ${inc.length ? '' : 'disabled'}>Import ${inc.length}</button></div>
       <div class="card">${shown.map((r, i) => `<div class="imp-row ${r.dup ? 'dup' : ''}"><input type="checkbox" data-change="imp-inc" data-i="${i}" ${r.include ? 'checked' : ''} ${r.dup ? 'disabled' : ''} aria-label="Include"><div>
         <div class="row between"><span class="small grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.desc)}</span><b class="num small ${r.amount < 0 ? 'good' : ''}">${r.amount < 0 ? '+' + money(-r.amount) : money(r.amount)}</b></div>
-        <div class="tiny muted">${fmtDay(r.date)}${r.dup ? ' · already imported' : ''}</div>
+        <div class="tiny muted">${fmtDay(r.date)}${r.dup ? ' · already imported' : r.manual ? ' · probably added by hand already' : ''}</div>
         <select data-change="imp-cat" data-i="${i}">${catOptions(r.catId)}</select></div></div>`).join('')}
         ${rows.length > shown.length ? `<p class="small muted">…and ${rows.length - shown.length} more (they'll be imported with their auto categories).</p>` : ''}</div>
       <div class="btn-row"><button class="btn" data-act="imp-back">Back</button><button class="btn primary" data-act="imp-commit" ${inc.length ? '' : 'disabled'}>Import ${inc.length}</button></div>`;
@@ -799,9 +833,22 @@ function commitImport() {
   for (const r of inc) {
     state.txns.push({ id: uid(), date: r.date, amount: r.amount, catId: r.catId, desc: r.desc, note: '', source: 'import', account: imp.account, key: r.key, created: now });
   }
+  const account = acct(imp.account);
+  let anchored = false;
+  if (account && imp.map.balance >= 0) {
+    const rows = imp.data.map((r, i) => ({ i, date: parseDate(r[imp.map.date]), bal: parseAmount(r[imp.map.balance]) })).filter(x => x.date && x.bal !== null);
+    if (rows.length) {
+      const newestFirst = rows[0].date >= rows[rows.length - 1].date;
+      const maxDate = rows.reduce((m, x) => x.date > m ? x.date : m, '');
+      const atMax = rows.filter(x => x.date === maxDate);
+      const pick = newestFirst ? atMax[0] : atMax[atMax.length - 1];
+      if (!account.anchor || maxDate >= account.anchor.date) { account.anchor = { amount: r2(pick.bal), date: maxDate, at: now }; anchored = true; }
+    }
+  }
   save();
   const intT = r2(sum(inc.filter(r => r.catId === 'interest'), r => r.amount));
   ui.imp = null; ui.tab = 'spending'; ui.offset = 0; render();
+  if (account && !account.anchor) setTimeout(() => { if (confirm(`What's ${account.name}'s balance right now? Setting it keeps the balance and forecast right.`)) balanceSheet(account.id); }, 400);
   toast(`Imported ${inc.length}${intT ? ` · ${money(intT)} interest & fees found` : ''}`);
   if (debt) {
     const latest = inc.reduce((m, r) => r.date > m ? r.date : m, '');
@@ -811,6 +858,429 @@ function commitImport() {
       else if (intRows.length) { for (const r of intRows) debt.log.push({ id: uid(), date: r.date, kind: 'interest', interest: r.amount }); save(); }
     }, 400);
   }
+}
+
+/* ---------- accounts, bills, income & forecast ---------- */
+const ACC_TYPES = { current: 'Current account', joint: 'Joint account', savings: 'Savings', investment: 'Investments', cash: 'Cash' };
+const ACC_EMOJI = { current: '🏦', joint: '👫', savings: '🐷', investment: '📈', cash: '💷' };
+const FREQ = {
+  weekly: { label: 'Weekly', days: 7, perMonth: 52 / 12 },
+  fortnightly: { label: 'Every 2 weeks', days: 14, perMonth: 26 / 12 },
+  '4weekly': { label: 'Every 4 weeks', days: 28, perMonth: 13 / 12 },
+  monthly: { label: 'Monthly', months: 1, perMonth: 1 },
+  quarterly: { label: 'Every 3 months', months: 3, perMonth: 1 / 3 },
+  yearly: { label: 'Yearly', months: 12, perMonth: 1 / 12 },
+};
+const freqOptions = sel => Object.entries(FREQ).map(([k, f]) => `<option value="${k}" ${k === sel ? 'selected' : ''}>${f.label}</option>`).join('');
+const addDaysISO = (s, n) => { const d = parseISO(s); d.setDate(d.getDate() + n); return iso(d); };
+function occurrences(item, from, to) {
+  const f = FREQ[item.freq] || FREQ.monthly, out = [];
+  if (!item.start) return out;
+  const s = parseISO(item.start);
+  for (let k = 0; k < 5000; k++) {
+    let d;
+    if (f.days) { d = new Date(s); d.setDate(s.getDate() + k * f.days); }
+    else { d = new Date(s.getFullYear(), s.getMonth() + k * f.months, 1); d.setDate(Math.min(s.getDate(), new Date(d.getFullYear(), d.getMonth() + 1, 0).getDate())); }
+    const x = iso(d);
+    if (x > to) break;
+    if (x >= from) out.push(x);
+  }
+  return out;
+}
+const nextDue = item => occurrences(item, todayISO(), addDaysISO(todayISO(), 800))[0] || null;
+const perMonth = item => (Number(item.amount) || 0) * (FREQ[item.freq] || FREQ.monthly).perMonth;
+const dueText = d => { const n = daysBetween(todayISO(), d); return n === 0 ? 'today' : n === 1 ? 'tomorrow' : n < 0 ? `${-n} day${n < -1 ? 's' : ''} ago` : `in ${n} days`; };
+
+const acct = id => state.accounts.find(a => a.id === id);
+const isDebtId = id => state.debts.some(d => d.id === id);
+const accountName = id => (acct(id) || state.debts.find(d => d.id === id) || { name: '—' }).name;
+const defaultAccountId = () => acct(state.settings.defaultAccount) ? state.settings.defaultAccount : (state.accounts[0] || {}).id;
+const cardDebts = () => state.debts.filter(d => /card|later|store/i.test(d.type || ''));
+function accountOptions(sel, { cards = false, none = '' } = {}) {
+  return (none ? `<option value="">${esc(none)}</option>` : '') +
+    state.accounts.map(a => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${ACC_EMOJI[a.type] || '🏦'} ${esc(a.name)}</option>`).join('') +
+    (cards ? cardDebts().map(d => `<option value="${d.id}" ${d.id === sel ? 'selected' : ''}>💳 ${esc(d.name)}</option>`).join('') : '');
+}
+// Money flowing in (+) or out (−) of an account for one transaction
+const flowFor = (t, id) => (t.account === id ? -t.amount : 0) + (t.toAccount === id ? t.amount : 0);
+function afterAnchor(t, a) {
+  const an = a.anchor || { date: '0000-00-00', at: 0 };
+  return t.date > an.date || (t.date === an.date && (t.created || 0) > (an.at || 0));
+}
+function balanceOf(a) {
+  const base = a.anchor ? Number(a.anchor.amount) || 0 : 0;
+  return r2(base + sum(state.txns.filter(t => (t.account === a.id || t.toAccount === a.id) && afterAnchor(t, a)), t => flowFor(t, a.id)));
+}
+function weeklySpendGuess(a) {
+  const since = addDaysISO(todayISO(), -56);
+  const tx = state.txns.filter(t => t.account === a.id && t.date >= since && kindOf(t) === 'spend' && !state.bills.some(b => billMatch(b, t)));
+  if (!tx.length) return 0;
+  const first = tx.reduce((m, t) => t.date < m ? t.date : m, todayISO());
+  const weeks = Math.max(1, Math.min(8, daysBetween(first, todayISO()) / 7));
+  return r2(sum(tx, t => t.amount) / weeks);
+}
+
+/* income allocation */
+function allocPlan(inc, received) {
+  let left = r2(received);
+  return (inc.alloc || []).map(a => { const amt = r2(Number(a.amount) > 0 ? Math.min(Number(a.amount), left) : left); left = r2(left - amt); return { to: a.to, amount: amt }; })
+    .filter(x => x.amount > 0 && acct(x.to));
+}
+function pendingAllocs() {
+  const since = addDaysISO(todayISO(), -60);
+  const out = [];
+  for (const t of state.txns) {
+    if (t.amount >= 0 || t.allocated || t.date < since) continue;
+    const inc = state.incomes.find(i => i.catId === t.catId && (i.alloc || []).some(a => acct(a.to)));
+    if (inc && (!inc.created || t.date >= addDaysISO(inc.created, -7))) out.push({ t, inc });
+  }
+  return out.sort((a, b) => b.t.date.localeCompare(a.t.date));
+}
+function pendingAllocCards() {
+  return pendingAllocs().map(({ t, inc }) => {
+    const plan = allocPlan(inc, -t.amount);
+    return `<div class="banner warn"><div class="row between"><div><b>${esc(inc.emoji || '💰')} ${esc(inc.name)}</b> · <span class="good num">+${money(-t.amount)}</span> arrived ${fmtDay(t.date)}</div></div>
+      <div class="small muted" style="margin:4px 0 8px">Plan: ${plan.map(p => `${money(p.amount)} → ${esc(accountName(p.to))}`).join(', ')}</div>
+      <button class="btn small primary" data-act="alloc" data-id="${t.id}">Mark as moved</button></div>`;
+  }).join('');
+}
+
+/* bills */
+const BILL_PRESETS = [
+  ['Water', '💧', 'monthly'], ['Gas & electricity', '🔥', 'monthly'], ['Electricity', '⚡', 'monthly'], ['Gas', '🔥', 'monthly'],
+  ['Council tax', '🏛️', 'monthly'], ['Home insurance', '🏠', 'yearly'], ['Car insurance', '🚗', 'yearly'], ['Broadband', '🌐', 'monthly'],
+  ['Mobile phone', '📱', 'monthly'], ['TV licence', '📺', 'monthly'], ['Mortgage / rent', '🏡', 'monthly'], ['Life insurance', '❤️', 'monthly'],
+  ['Pet insurance', '🐾', 'monthly'], ['Childcare', '🧸', 'monthly'], ['Car tax', '🚙', 'monthly'], ['Breakdown cover', '🛠️', 'yearly'],
+];
+function billMatch(b, t) {
+  if (!(t.amount > 0)) return false;
+  if (b.match) return `${t.desc || ''} ${t.note || ''}`.toUpperCase().includes(b.match.toUpperCase());
+  return t.catId === b.catId && Math.abs(t.amount - b.amount) <= Math.max(1, b.amount * 0.1) && (!b.accountId || t.account === b.accountId);
+}
+const billPaidNear = (b, d) => state.txns.find(t => t.date >= addDaysISO(d, -6) && t.date <= addDaysISO(d, 6) && billMatch(b, t));
+function upcomingBills(days) {
+  const today = todayISO(), out = [];
+  for (const b of state.bills) for (const d of occurrences(b, addDaysISO(today, -3), addDaysISO(today, days))) {
+    const paid = billPaidNear(b, d);
+    if (d < today && paid) continue;
+    out.push({ b, date: d, paid });
+  }
+  return out.sort((x, y) => x.date.localeCompare(y.date));
+}
+function renewalsSoon(days = 45) {
+  const today = todayISO(), lim = addDaysISO(today, days);
+  return state.bills.filter(b => b.renewal && b.renewal >= today && b.renewal <= lim).sort((a, b) => a.renewal.localeCompare(b.renewal));
+}
+const BILLISH = ['bills', 'housing', 'subs', 'health', 'other'];
+function detectRecurring() {
+  const since = addDaysISO(todayISO(), -130), dismissed = new Set(state.settings.dismissed || []);
+  const groups = {};
+  for (const t of state.txns) {
+    if (t.source !== 'import' || !(t.amount > 0) || !t.desc || t.date < since || t.toAccount) continue;
+    if (!(BILLISH.includes(t.catId) || !DEFAULT_CATS.some(c => c.id === t.catId)) || kindOf(t) !== 'spend') continue;
+    if (state.bills.some(b => billMatch(b, t))) continue;
+    const k = merchantKey(t.desc); if (!k || dismissed.has(k)) continue;
+    (groups[k] = groups[k] || []).push(t);
+  }
+  const out = [];
+  for (const [k, tx] of Object.entries(groups)) {
+    if (tx.length < 2) continue;
+    tx.sort((a, b) => a.date.localeCompare(b.date));
+    const months = new Set(tx.map(t => t.date.slice(0, 7)));
+    if (months.size < 2) continue;
+    const gaps = tx.slice(1).map((t, i) => daysBetween(tx[i].date, t.date)).filter(g => g > 3);
+    const avgGap = sum(gaps) / (gaps.length || 1);
+    let freq = null;
+    if (avgGap >= 24 && avgGap <= 38) freq = 'monthly';
+    else if (avgGap >= 26 && avgGap <= 30) freq = '4weekly';
+    else if (avgGap >= 6 && avgGap <= 8) freq = 'weekly';
+    else if (avgGap >= 85 && avgGap <= 97) freq = 'quarterly';
+    if (!freq) continue;
+    const amts = tx.map(t => t.amount).sort((a, b) => a - b), med = amts[Math.floor(amts.length / 2)];
+    if (amts[amts.length - 1] > med * 1.6) continue; // too variable to be a bill
+    const last = tx[tx.length - 1];
+    const name = k.split(' ').map(w => w[0] + w.slice(1).toLowerCase()).join(' ');
+    out.push({ key: k, name, amount: r2(sum(tx.slice(-3), t => t.amount) / Math.min(3, tx.length)), freq, start: last.date, accountId: acct(last.account) ? last.account : defaultAccountId(), catId: last.catId, count: tx.length });
+  }
+  return out.sort((a, b) => b.amount - a.amount);
+}
+
+/* forecast: day-by-day balance for an account */
+function forecast(a, days = 60) {
+  const today = todayISO(), end = addDaysISO(today, days), from = addDaysISO(today, -3), ev = [];
+  const push = (d, amount, label, kind) => ev.push({ date: d < today ? today : d, amount: r2(amount), label, kind });
+  for (const b of state.bills) if (b.accountId === a.id) for (const d of occurrences(b, from, end)) {
+    if (d <= today && billPaidNear(b, d)) continue;
+    push(d, -b.amount, b.name, 'bill');
+  }
+  for (const inc of state.incomes) for (const d of occurrences(inc, from, end)) {
+    if (d <= today && state.txns.some(t => t.catId === inc.catId && t.date >= addDaysISO(d, -4))) continue;
+    if (inc.accountId === a.id) push(d, inc.amount, `${inc.name} (expected)`, 'income');
+    for (const p of allocPlan(inc, inc.amount)) {
+      if (inc.accountId === a.id) push(d, -p.amount, `${inc.name} → ${accountName(p.to)}`, 'move');
+      if (p.to === a.id) push(d, p.amount, `${inc.name} moved in`, 'move');
+    }
+  }
+  for (const db of activeDebts()) if (db.accountId === a.id && db.payDay) {
+    const now = new Date();
+    const start = iso(new Date(now.getFullYear(), now.getMonth(), Math.min(28, db.payDay)));
+    for (const d of occurrences({ freq: 'monthly', start }, from, end)) {
+      if (d <= today && state.txns.some(t => t.catId === 'debtpay' && t.account === a.id && t.date >= addDaysISO(d, -4))) continue;
+      push(d, -Math.min(plannedPayment(db), db.balance), `${db.name} payment`, 'debt');
+    }
+  }
+  ev.sort((x, y) => x.date.localeCompare(y.date));
+  const daily = (Number(a.weekly) || 0) / 7, startBal = balanceOf(a);
+  let bal = startBal, i = 0, low = null;
+  const series = [];
+  for (let k = 0; k <= days; k++) {
+    const d = addDaysISO(today, k);
+    if (k > 0) bal -= daily;
+    while (i < ev.length && ev[i].date === d) bal += ev[i++].amount;
+    bal = r2(bal);
+    series.push({ date: d, bal });
+    if (!low || bal < low.bal) low = { date: d, bal };
+  }
+  return { series, low, events: ev, start: startBal, warn: low.bal < (Number(a.low) || 0) };
+}
+const forecastable = a => ['current', 'joint', 'cash'].includes(a.type);
+
+/* ---------- money (accounts & income) view ---------- */
+function viewMoney() {
+  let out = pendingAllocCards();
+  const assets = r2(sum(state.accounts, balanceOf)), owed = r2(sum(activeDebts(), d => d.balance));
+  out += `<div class="card"><div class="muted small">Net worth</div><div class="hero-num num ${assets - owed < 0 ? 'bad' : ''}">${money(assets - owed, true)}</div>
+    <div class="row between small" style="margin-top:6px"><span class="muted">In accounts <b class="num" style="color:var(--text)">${money(assets, true)}</b></span><span class="muted">Owed <b class="num bad">${money(owed, true)}</b></span></div></div>`;
+  out += state.accounts.map(accountCard).join('');
+  out += `<button class="btn block" data-act="acc-form" style="margin-bottom:14px">+ Add an account</button>`;
+  out += `<div class="card"><h2>Income & where it goes</h2>` +
+    (state.incomes.length ? state.incomes.map(incomeRow).join('') : `<p class="small muted" style="margin-top:0">Add your regular income: salary, Child Benefit and so on. Say where each one should go (e.g. Child Benefit → Kids savings) and the app reminds you to move it, then records it so every pound is accounted for.</p>`) +
+    `<button class="btn block" data-act="inc-form" style="margin-top:10px">+ Add income</button></div>`;
+  const pm = r2(sum(state.incomes, perMonth));
+  if (pm) {
+    const moved = r2(sum(state.incomes, inc => sum(allocPlan(inc, inc.amount), p => p.amount) * (FREQ[inc.freq] || FREQ.monthly).perMonth));
+    out += `<div class="card"><h2>Each month, on average</h2><table class="data"><tr><td>Income coming in</td><td class="n good">${money(pm)}</td></tr><tr><td>Planned moves to savings / investments</td><td class="n">${money(moved)}</td></tr><tr><td>Bills</td><td class="n">${money(sum(state.bills, perMonth))}</td></tr><tr><td>Debt payments</td><td class="n">${money(activeDebts().length ? planBudget() : 0)}</td></tr>
+      <tr><td><b>Left for everyday spending</b></td><td class="n"><b>${money(pm - moved - sum(state.bills, perMonth) - (activeDebts().length ? planBudget() : 0))}</b></td></tr></table></div>`;
+  }
+  return out;
+}
+function accountCard(a) {
+  const bal = balanceOf(a);
+  let fc = '';
+  if (forecastable(a)) {
+    const f = forecast(a, 60);
+    fc = `<div class="small" style="margin-top:8px">${f.warn
+      ? `<span class="flag over">⚠ Could drop to ${money(f.low.bal, true)} on ${fmtDay(f.low.date)}</span>`
+      : `<span class="muted">✓ Lowest in the next 60 days: <b class="num" style="color:var(--text)">${money(f.low.bal, true)}</b> on ${fmtDay(f.low.date)}</span>`}</div>`;
+  }
+  const upd = a.anchor ? `checked ${fmtDay(a.anchor.date)}` : 'balance not set';
+  return `<div class="card debt-card" data-act="acc-detail" data-id="${a.id}"><div class="row between"><div class="row" style="min-width:0"><span class="emoji">${ACC_EMOJI[a.type] || '🏦'}</span><div style="min-width:0"><b>${esc(a.name)}</b><div class="muted tiny">${ACC_TYPES[a.type]} · ${upd}</div></div></div><div class="big-num num ${bal < 0 ? 'bad' : ''}">${money(bal, true)}</div></div>${fc}</div>`;
+}
+function incomeRow(inc) {
+  const nd = nextDue(inc), plan = allocPlan(inc, inc.amount);
+  return `<div class="cat-row" data-act="inc-form" data-id="${inc.id}" style="cursor:pointer"><div class="row between"><b>${esc(inc.emoji || '💰')} ${esc(inc.name)}</b><span class="num good">+${money(inc.amount)}</span></div>
+    <div class="muted tiny">${FREQ[inc.freq].label}${nd ? ` · next ${fmtDay(nd)}` : ''} · into ${esc(accountName(inc.accountId))}</div>
+    ${plan.map(p => `<div class="small">→ ${money(p.amount)} to ${esc(accountName(p.to))}</div>`).join('')}</div>`;
+}
+function accountDetail(id) {
+  const a = acct(id); if (!a) return;
+  const bal = balanceOf(a);
+  let fc = '';
+  if (forecastable(a)) {
+    const f = forecast(a, 60);
+    const pts = f.series.filter((_, i) => i % 2 === 0 || i === f.series.length - 1).map(s => ({ x: fmtDay(s.date), label: fmtDay(s.date), y: s.bal }));
+    const ev30 = f.events.filter(e => e.date <= addDaysISO(todayISO(), 30));
+    fc = `<h3>Next 60 days</h3>${f.warn ? `<div class="banner warn">⚠ Could drop to <b>${money(f.low.bal)}</b> on ${fmtDay(f.low.date)}, below your ${money(Number(a.low) || 0, true)} safety level.</div>` : `<p class="small muted" style="margin:0">✓ Lowest point: <b class="num" style="color:var(--text)">${money(f.low.bal)}</b> on ${fmtDay(f.low.date)}</p>`}
+      ${lineChart('accfc', pts, 'Forecast balance for the next 60 days')}
+      <p class="tiny muted">Includes bills, expected income, planned moves and debt payments linked to this account${a.weekly ? `, plus about ${money(a.weekly, true)}/week everyday spending` : ''}.</p>
+      ${ev30.length ? `<table class="data"><tr><th>Next 30 days</th><th></th><th class="n">£</th></tr>${ev30.slice(0, 20).map(e => `<tr><td>${fmtDay(e.date)}</td><td>${esc(e.label)}</td><td class="n ${e.amount > 0 ? 'good' : ''}">${e.amount > 0 ? '+' : ''}${money(e.amount)}</td></tr>`).join('')}</table>` : ''}`;
+  }
+  const recent = state.txns.filter(t => t.account === id || t.toAccount === id).sort((x, y) => y.date.localeCompare(x.date) || (y.created || 0) - (x.created || 0)).slice(0, 8);
+  openSheet(`<h2>${ACC_EMOJI[a.type] || ''} ${esc(a.name)}</h2>
+    <div class="muted small">Balance</div><div class="hero-num num ${bal < 0 ? 'bad' : ''}">${money(bal)}</div>
+    <p class="tiny muted" style="margin-top:2px">${a.anchor ? `Last checked against the bank ${fmtDay(a.anchor.date)}; updated since from transactions you've added or imported.` : 'Set the balance so the app can keep it up to date.'}</p>
+    <div class="btn-row"><button class="btn primary" data-act="acc-balance" data-id="${id}">Update balance</button><button class="btn" data-act="transfer" data-id="${id}">Move money</button></div>
+    ${fc}
+    <h3>Recent activity</h3>${recent.length ? `<ul class="list">${recent.map(txnItem).join('')}</ul>` : '<p class="muted small">Nothing yet. Import a statement for this account or add transactions with +.</p>'}
+    <button class="btn block" style="margin-top:12px" data-act="acc-form" data-id="${id}">Edit account</button>`);
+  setTimeout(bindCharts, 0);
+}
+function accountForm(id) {
+  const a = id ? acct(id) : { name: '', type: 'joint', low: 100, weekly: 0 };
+  const guess = id ? weeklySpendGuess(a) : 0;
+  openSheet(`<h2>${id ? 'Edit' : 'Add'} account</h2>
+    <label class="field"><span>Name</span><input type="text" id="aName" value="${esc(a.name)}" placeholder="e.g. Joint account, Kids savings, Stocks ISA"></label>
+    <label class="field"><span>Type</span><select id="aType">${Object.entries(ACC_TYPES).map(([k, l]) => `<option value="${k}" ${a.type === k ? 'selected' : ''}>${ACC_EMOJI[k]} ${l}</option>`).join('')}</select></label>
+    <label class="field"><span>Balance right now (£) — from the banking app</span><input type="text" inputmode="decimal" id="aBal" value="${id ? balanceOf(a).toFixed(2) : ''}" placeholder="0.00"></label>
+    <div class="field-row"><label class="field"><span>Warn me if it could drop below (£)</span><input type="text" inputmode="decimal" id="aLow" value="${a.low != null ? a.low : ''}"></label>
+    <label class="field"><span>Everyday spending from it (£/week)</span><input type="text" inputmode="decimal" id="aWeekly" value="${a.weekly || ''}" placeholder="${guess ? guess.toFixed(0) : '0'}"></label></div>
+    <p class="tiny muted" style="margin-top:-6px">Weekly spending is for things that aren't bills (food shop, fuel…) so the forecast is realistic.${guess ? ` Recent average from this account: about ${money(guess, true)}/week.` : ''}</p>
+    <label class="check"><input type="checkbox" id="aDef" ${defaultAccountId() === id ? 'checked' : ''}><span>Use this account by default when I tap +</span></label>
+    <button class="btn primary block" data-act="save-acc" data-id="${id || ''}">Save</button>
+    ${id && state.accounts.length > 1 ? `<button class="btn danger block" data-act="del-acc" data-id="${id}">Delete account</button>` : ''}`);
+}
+function saveAccount(id) {
+  const name = $('#aName').value.trim(); if (!name) return toast('Give it a name');
+  const balRaw = $('#aBal').value.trim(), bal = r2(parseMoney(balRaw));
+  const fields = { name, type: $('#aType').value, low: r2(parseMoney($('#aLow').value)) || 0, weekly: r2(parseMoney($('#aWeekly').value)) || 0 };
+  let a = id && acct(id);
+  if (a) Object.assign(a, fields); else { a = { id: 'a' + uid(), ...fields }; state.accounts.push(a); }
+  if (balRaw && isFinite(bal) && (!a.anchor || Math.abs(bal - balanceOf(a)) > 0.004)) a.anchor = { amount: bal, date: todayISO(), at: Date.now() };
+  if ($('#aDef').checked) state.settings.defaultAccount = a.id;
+  save(); closeSheet(); render(); toast('Saved');
+}
+function balanceSheet(id) {
+  const a = acct(id);
+  openSheet(`<h2>Update balance · ${esc(a.name)}</h2><p class="small muted" style="margin-top:0">What does your banking app say right now?</p>
+    <div class="amount-wrap"><span>£</span><input class="amount-input num" id="bBal" type="text" inputmode="decimal" value="${balanceOf(a).toFixed(2)}" aria-label="Balance"></div>
+    <button class="btn primary block" data-act="save-balance" data-id="${id}">Save</button>`, p => setTimeout(() => $('#bBal', p).select(), 60));
+}
+function transferSheet(fromId) {
+  openSheet(`<h2>Move money</h2>
+    <div class="amount-wrap"><span>£</span><input class="amount-input num" id="mAmt" type="text" inputmode="decimal" placeholder="0.00" aria-label="Amount"></div>
+    <div class="field-row"><label class="field"><span>From</span><select id="mFrom">${accountOptions(fromId)}</select></label><label class="field"><span>To</span><select id="mTo">${accountOptions(state.accounts.find(a => a.id !== fromId)?.id)}</select></label></div>
+    <label class="field"><span>Note</span><input type="text" id="mNote" placeholder="optional"></label>
+    <label class="field"><span>Date</span><input type="date" id="mDate" value="${todayISO()}"></label>
+    <button class="btn primary block" data-act="save-transfer">Save</button>`, p => setTimeout(() => $('#mAmt', p).focus(), 60));
+}
+function addTransfer(from, to, amount, date, note) {
+  const target = acct(to);
+  state.txns.push({ id: uid(), date, amount: r2(amount), catId: target && ['savings', 'investment'].includes(target.type) ? 'savings' : 'transfer', account: from, toAccount: to, note, source: 'manual', created: Date.now() });
+}
+
+/* income sheets */
+const INCOME_PRESETS = [['Salary', '💼', 'monthly', ''], ['Partner’s salary', '💼', 'monthly', ''], ['Child Benefit', '👶', '4weekly', 'CHILD BENEFIT'], ['Universal Credit', '🏛️', 'monthly', 'UNIVERSAL CREDIT'], ['Other income', '💰', 'monthly', '']];
+function incomeForm(id) {
+  const inc = id ? state.incomes.find(x => x.id === id) : { name: '', emoji: '💰', amount: '', freq: 'monthly', start: todayISO(), accountId: defaultAccountId(), match: '', alloc: [] };
+  const al = [...(inc.alloc || []), {}, {}, {}].slice(0, 3);
+  openSheet(`<h2>${id ? 'Edit' : 'Add'} income</h2>
+    ${id ? '' : `<div class="chips">${INCOME_PRESETS.map((p, i) => `<button type="button" class="chip" data-act="inc-preset" data-i="${i}">${p[1]} ${esc(p[0])}</button>`).join('')}</div>`}
+    <div class="field-row" style="grid-template-columns:70px 1fr"><label class="field"><span>Emoji</span><input type="text" id="iEmoji" value="${esc(inc.emoji || '💰')}" maxlength="4" style="text-align:center"></label><label class="field"><span>Name</span><input type="text" id="iName" value="${esc(inc.name)}"></label></div>
+    <div class="field-row"><label class="field"><span>Usual amount (£)</span><input type="text" inputmode="decimal" id="iAmt" value="${inc.amount ? Number(inc.amount).toFixed(2) : ''}"></label><label class="field"><span>How often</span><select id="iFreq">${freqOptions(inc.freq)}</select></label></div>
+    <div class="field-row"><label class="field"><span>Next payment date</span><input type="date" id="iStart" value="${nextDue(inc) || inc.start}"></label><label class="field"><span>Paid into</span><select id="iAcc">${accountOptions(inc.accountId)}</select></label></div>
+    <label class="field"><span>Shows on statements as (optional)</span><input type="text" id="iMatch" value="${esc(inc.match || '')}" placeholder="e.g. CHILD BENEFIT, ACME LTD" autocapitalize="characters"></label>
+    <h3>Where should it go when it arrives?</h3>
+    <p class="tiny muted" style="margin-top:-4px">Leave an amount blank to move whatever's left. Leave the account empty if it stays put.</p>
+    ${al.map((a, i) => `<div class="field-row"><label class="field"><span>Move (£)</span><input type="text" inputmode="decimal" id="iAA${i}" value="${a.amount ? Number(a.amount).toFixed(2) : ''}" placeholder="${a.to ? 'the rest' : ''}"></label><label class="field"><span>To</span><select id="iAT${i}">${accountOptions(a.to, { none: '— nowhere —' })}</select></label></div>`).join('')}
+    <button class="btn primary block" data-act="save-inc" data-id="${id || ''}">Save</button>
+    ${id ? `<button class="btn danger block" data-act="del-inc" data-id="${id}">Delete</button>` : ''}`);
+}
+function saveIncome(id) {
+  const name = $('#iName').value.trim(), amount = r2(parseMoney($('#iAmt').value));
+  if (!name) return toast('Give it a name');
+  if (!(amount > 0)) return toast('Enter the usual amount');
+  const alloc = [0, 1, 2].map(i => ({ amount: r2(parseMoney($(`#iAA${i}`).value)) || 0, to: $(`#iAT${i}`).value })).filter(a => a.to);
+  const fields = { name, emoji: $('#iEmoji').value.trim() || '💰', amount, freq: $('#iFreq').value, start: $('#iStart').value || todayISO(), accountId: $('#iAcc').value, match: $('#iMatch').value.trim().toUpperCase(), alloc };
+  let inc = id && state.incomes.find(x => x.id === id);
+  if (inc) Object.assign(inc, fields); else { inc = { id: uid(), created: todayISO(), ...fields }; inc.catId = 'inc_' + inc.id; state.incomes.push(inc); }
+  let c = state.categories.find(x => x.id === inc.catId);
+  if (!c) { c = { id: inc.catId, kind: 'income', budget: 0 }; state.categories.push(c); }
+  Object.assign(c, { name: inc.name, emoji: inc.emoji });
+  state.rules = state.rules.filter(r => r.catId !== inc.catId);
+  if (inc.match) {
+    state.rules.unshift({ id: uid(), match: inc.match, catId: inc.catId });
+    for (const t of state.txns) if (t.amount < 0 && (t.catId === 'income' || t.catId === inc.catId) && `${t.desc || ''} ${t.note || ''}`.toUpperCase().includes(inc.match)) { if (t.catId !== inc.catId) t.allocated = true; t.catId = inc.catId; }
+  }
+  save(); closeSheet(); render(); toast('Saved');
+}
+function allocSheet(txnId) {
+  const t = state.txns.find(x => x.id === txnId); if (!t) return;
+  const inc = state.incomes.find(i => i.catId === t.catId);
+  const plan = allocPlan(inc, -t.amount);
+  const from = acct(t.account) ? t.account : inc.accountId;
+  openSheet(`<h2>${esc(inc.emoji || '💰')} ${esc(inc.name)} arrived</h2>
+    <p class="small" style="margin-top:0"><b class="good">+${money(-t.amount)}</b> into ${esc(accountName(from))} on ${fmtDay(t.date)}.</p>
+    <p class="small muted">Once you've moved it in your banking app, confirm the amounts here:</p>
+    ${plan.map((p, i) => `<label class="field"><span>Moved to ${esc(accountName(p.to))} (£)</span><input type="text" inputmode="decimal" id="alA${i}" data-to="${p.to}" value="${p.amount.toFixed(2)}"></label>`).join('')}
+    <label class="field"><span>Date moved</span><input type="date" id="alDate" value="${todayISO()}"></label>
+    <button class="btn primary block" data-act="save-alloc" data-id="${t.id}">Mark as moved</button>
+    <button class="btn block" style="margin-top:8px" data-act="skip-alloc" data-id="${t.id}">Leave it this time</button>`);
+}
+
+/* ---------- bills view ---------- */
+function viewBills() {
+  const bills = state.bills;
+  let out = '';
+  for (const b of renewalsSoon()) out += `<div class="banner warn">🔔 <b>${esc(b.name)}</b> renews ${dueText(b.renewal)} (${fmtDay(b.renewal)}). Worth comparing quotes before it auto-renews.</div>`;
+  const pm = r2(sum(bills, perMonth)), up = upcomingBills(30), dueSum = r2(sum(up.filter(u => !u.paid), u => u.b.amount));
+  if (bills.length) {
+    out += `<div class="card"><div class="row between"><div><div class="muted small">Bills cost you about</div><div class="hero-num num">${money(pm, true)}</div><div class="muted small">a month · ${money(pm * 12, true)} a year</div></div>
+      <div class="right"><div class="muted small">Due next 30 days</div><div class="big-num num">${money(dueSum, true)}</div></div></div></div>`;
+  } else {
+    out += `<div class="card"><h2>Your household bills</h2><p class="small muted" style="margin-top:0">Add each bill once: water, energy, council tax, insurance… The app then shows what's coming up, warns if an account could run low, and reminds you before insurance renews. Tap one to start:</p>
+      <div class="chips" style="max-height:none">${BILL_PRESETS.map((p, i) => `<button type="button" class="chip" data-act="bill-form" data-preset="${i}">${p[1]} ${esc(p[0])}</button>`).join('')}</div>
+      <p class="tiny muted" style="margin:0">Tip: import a bank statement and the app will spot your regular payments for you.</p></div>`;
+  }
+  const sug = detectRecurring();
+  if (sug.length) {
+    out += `<div class="card"><h2>Found in your statements</h2><p class="small muted" style="margin-top:0">These look like regular payments. Add them as bills?</p>` +
+      sug.slice(0, 8).map((s, i) => `<div class="cat-row"><div class="row between"><b>${esc(s.name)}</b><span class="num">${money(s.amount)}</span></div><div class="muted tiny">${FREQ[s.freq].label} · seen ${s.count} times · ${esc(accountName(s.accountId))}</div>
+        <div class="btn-row" style="margin-top:6px"><button class="btn small primary" data-act="sug-add" data-i="${i}">Add as bill</button><button class="btn small" data-act="sug-dismiss" data-key="${esc(s.key)}">Not a bill</button></div></div>`).join('') + `</div>`;
+  }
+  if (up.length) {
+    out += `<div class="card"><h2>Coming up</h2><ul class="list">${up.map(u => `<li data-act="bill-form" data-id="${u.b.id}"><span class="emoji">${esc(u.b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(u.b.name)}</div><div class="muted tiny">${fmtDay(u.date)} · ${u.paid ? '<span class="good">✓ paid</span>' : dueText(u.date)}${u.b.accountId ? ` · ${esc(accountName(u.b.accountId))}` : ''}</div></div><span class="num ${u.paid ? 'muted' : ''}">${money(u.b.amount)}</span></li>`).join('')}</ul></div>`;
+  }
+  if (bills.length) {
+    const groups = {};
+    for (const b of bills) (groups[b.accountId || ''] = groups[b.accountId || ''] || []).push(b);
+    out += Object.entries(groups).map(([accId, list]) => `<div class="card"><div class="card-head"><h2>${accId ? esc(accountName(accId)) : 'No account set'}</h2><span class="muted small">${money(sum(list, perMonth), true)}/mo</span></div><ul class="list">${list.sort((a, b) => perMonth(b) - perMonth(a)).map(b => {
+      const nd = nextDue(b);
+      return `<li data-act="bill-form" data-id="${b.id}"><span class="emoji">${esc(b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(b.name)}</div><div class="muted tiny">${FREQ[b.freq].label}${nd ? ` · next ${fmtDay(nd)}` : ''}${b.renewal ? ` · renews ${fmtDay(b.renewal)}` : ''}</div></div><div class="right"><div class="num">${money(b.amount)}</div>${b.freq !== 'monthly' ? `<div class="muted tiny">${money(perMonth(b))}/mo</div>` : ''}</div></li>`;
+    }).join('')}</ul></div>`).join('');
+  }
+  out += `<button class="btn block" data-act="bill-form">+ Add a bill</button>`;
+  return out;
+}
+function billForm(id, preset, sug) {
+  let b = id ? state.bills.find(x => x.id === id) : { name: '', emoji: '🧾', amount: '', freq: 'monthly', start: '', accountId: defaultAccountId(), catId: 'bills', match: '', renewal: '' };
+  if (preset != null) { const p = BILL_PRESETS[preset]; b = { ...b, name: p[0], emoji: p[1], freq: p[2], catId: /mortgage/i.test(p[0]) ? 'housing' : 'bills' }; }
+  if (sug) b = { ...b, ...sug, match: sug.key, emoji: '🧾' };
+  const yearly = ['yearly', 'quarterly'].includes(b.freq) || /insurance|breakdown/i.test(b.name);
+  openSheet(`<h2>${id ? 'Edit' : 'Add'} bill</h2>
+    ${!id && preset == null && !sug ? `<div class="chips" style="max-height:130px">${BILL_PRESETS.map((p, i) => `<button type="button" class="chip" data-act="bill-preset" data-i="${i}">${p[1]} ${esc(p[0])}</button>`).join('')}</div>` : ''}
+    <div class="field-row" style="grid-template-columns:70px 1fr"><label class="field"><span>Emoji</span><input type="text" id="bEmoji" value="${esc(b.emoji || '🧾')}" maxlength="4" style="text-align:center"></label><label class="field"><span>Name</span><input type="text" id="bName" value="${esc(b.name)}" placeholder="e.g. Water"></label></div>
+    <div class="field-row"><label class="field"><span>Amount (£)</span><input type="text" inputmode="decimal" id="bAmt" value="${b.amount ? Number(b.amount).toFixed(2) : ''}"></label><label class="field"><span>How often</span><select id="bFreq">${freqOptions(b.freq)}</select></label></div>
+    <div class="field-row"><label class="field"><span>Next due date</span><input type="date" id="bStart" value="${b.start ? (nextDue(b) || b.start) : ''}"></label><label class="field"><span>Paid from</span><select id="bAcc">${accountOptions(b.accountId, { cards: true, none: '— not set —' })}</select></label></div>
+    <div class="field-row"><label class="field"><span>Category</span><select id="bCat">${state.categories.filter(c => c.kind === 'spend').map(c => `<option value="${c.id}" ${c.id === b.catId ? 'selected' : ''}>${c.emoji} ${esc(c.name)}</option>`).join('')}</select></label>
+    <label class="field"><span>Renewal / contract end ${yearly ? '' : '(optional)'}</span><input type="date" id="bRenew" value="${b.renewal || ''}"></label></div>
+    <label class="field"><span>Shows on statements as (optional)</span><input type="text" id="bMatch" value="${esc(b.match || '')}" placeholder="e.g. UNITED UTILITIES" autocapitalize="characters"></label>
+    <p class="tiny muted" style="margin-top:-6px">Lets the app tick the bill off as paid when it appears in an imported statement.</p>
+    <button class="btn primary block" data-act="save-bill" data-id="${id || ''}">Save</button>
+    ${id ? `<button class="btn danger block" data-act="del-bill" data-id="${id}">Delete bill</button>` : ''}`);
+}
+function saveBill(id) {
+  const name = $('#bName').value.trim(), amount = r2(parseMoney($('#bAmt').value)), start = $('#bStart').value;
+  if (!name) return toast('Give it a name');
+  if (!(amount > 0)) return toast('Enter the amount');
+  if (!start) return toast('Enter the next due date');
+  const fields = { name, emoji: $('#bEmoji').value.trim() || '🧾', amount, freq: $('#bFreq').value, start, accountId: $('#bAcc').value, catId: $('#bCat').value, renewal: $('#bRenew').value, match: $('#bMatch').value.trim().toUpperCase() };
+  const b = id && state.bills.find(x => x.id === id);
+  if (b) Object.assign(b, fields); else state.bills.push({ id: uid(), ...fields });
+  save(); closeSheet(); render(); toast('Saved');
+}
+
+/* ---------- home extras ---------- */
+function homeAlerts() {
+  let out = pendingAllocCards();
+  for (const a of state.accounts) if (forecastable(a) && a.anchor) {
+    const f = forecast(a, 45);
+    if (f.warn) out += `<div class="banner warn" data-act="acc-detail" data-id="${a.id}" style="cursor:pointer">⚠ <b>${esc(a.name)}</b> could drop to <b>${money(f.low.bal)}</b> on ${fmtDay(f.low.date)}. Tap to see what's coming out.</div>`;
+  }
+  for (const b of renewalsSoon(30)) out += `<div class="banner warn" data-act="tab" data-tab="bills" style="cursor:pointer">🔔 <b>${esc(b.name)}</b> renews ${dueText(b.renewal)}. Compare quotes first.</div>`;
+  return out;
+}
+function homeMoneyCards() {
+  let out = '';
+  const set = state.accounts.filter(a => a.anchor);
+  if (set.length) {
+    out += `<div class="card" data-act="tab" data-tab="money" style="cursor:pointer"><div class="card-head"><h2>Accounts</h2><span class="muted small">Details ›</span></div>` +
+      state.accounts.map(a => `<div class="row between" style="padding:4px 0"><span>${ACC_EMOJI[a.type] || '🏦'} ${esc(a.name)}</span><b class="num ${balanceOf(a) < 0 ? 'bad' : ''}">${money(balanceOf(a))}</b></div>`).join('') + `</div>`;
+  }
+  const up = upcomingBills(10).filter(u => !u.paid);
+  if (up.length) {
+    out += `<div class="card"><div class="card-head"><h2>Bills due soon</h2><button class="link small" data-act="tab" data-tab="bills">All ›</button></div><ul class="list">${up.slice(0, 5).map(u => `<li data-act="bill-form" data-id="${u.b.id}"><span class="emoji">${esc(u.b.emoji || '🧾')}</span><div class="grow"><div class="title">${esc(u.b.name)}</div><div class="muted tiny">${dueText(u.date)}${u.b.accountId ? ` · ${esc(accountName(u.b.accountId))}` : ''}</div></div><span class="num">${money(u.b.amount)}</span></li>`).join('')}</ul></div>`;
+  }
+  return out;
 }
 
 /* ---------- backup ---------- */
@@ -858,18 +1328,39 @@ const actions = {
     save(); closeSheet(); render();
   },
   'del-cat': el => { const id = el.dataset.id; if (!confirm('Delete this category?')) return; state.txns.forEach(t => { if (t.catId === id) t.catId = 'other'; }); state.rules = state.rules.filter(r => r.catId !== id); state.categories = state.categories.filter(c => c.id !== id); save(); closeSheet(); render(); },
-  'go-import': () => { ui.imp = { step: 'pick', account: 'bank' }; setTab('import'); },
+  'go-import': () => { ui.imp = { step: 'pick', account: defaultAccountId() }; setTab('import'); },
   'imp-restart': () => { ui.imp = { step: 'pick', account: ui.imp.account }; render(); },
   'imp-review': () => { ui.imp.rows = importRows(); ui.imp.step = 'review'; render(); window.scrollTo(0, 0); },
   'imp-back': () => { ui.imp.step = 'map'; render(); },
   'imp-commit': commitImport,
+  'acc-detail': el => accountDetail(el.dataset.id),
+  'acc-form': el => accountForm(el.dataset.id),
+  'save-acc': el => saveAccount(el.dataset.id),
+  'del-acc': el => { const id = el.dataset.id; if (!confirm('Delete this account? Its transactions stay in your history.')) return; state.accounts = state.accounts.filter(a => a.id !== id); if (state.settings.defaultAccount === id) state.settings.defaultAccount = state.accounts[0].id; save(); closeSheet(); render(); },
+  'acc-balance': el => balanceSheet(el.dataset.id),
+  'save-balance': el => { const v = r2(parseMoney($('#bBal').value)); if (!isFinite(v)) return toast('Enter the balance'); const a = acct(el.dataset.id); const diff = r2(v - balanceOf(a)); a.anchor = { amount: v, date: todayISO(), at: Date.now() }; save(); closeSheet(); render(); toast(Math.abs(diff) > 0.004 ? `Balance updated (${diff > 0 ? '+' : ''}${money(diff)})` : 'Balance confirmed ✓'); },
+  transfer: el => transferSheet(el.dataset.id),
+  'save-transfer': () => { const amt = r2(parseMoney($('#mAmt').value)), from = $('#mFrom').value, to = $('#mTo').value; if (!(amt > 0)) return toast('Enter an amount'); if (from === to) return toast('Pick two different accounts'); addTransfer(from, to, amt, $('#mDate').value || todayISO(), $('#mNote').value.trim() || 'Moved money'); save(); closeSheet(); render(); toast(`Moved ${money(amt)} to ${accountName(to)}`); },
+  'inc-form': el => incomeForm(el.dataset.id),
+  'inc-preset': el => { const p = INCOME_PRESETS[+el.dataset.i]; $('#iName').value = p[0]; $('#iEmoji').value = p[1]; $('#iFreq').value = p[2]; $('#iMatch').value = p[3]; $$('.chips .chip', $('#sheet')).forEach(c => c.classList.toggle('on', c === el)); $('#iAmt').focus(); },
+  'save-inc': el => saveIncome(el.dataset.id),
+  'del-inc': el => { const inc = state.incomes.find(x => x.id === el.dataset.id); if (!confirm(`Delete ${inc.name}? Past payments stay, filed under Income.`)) return; state.txns.forEach(t => { if (t.catId === inc.catId) t.catId = 'income'; }); state.rules = state.rules.filter(r => r.catId !== inc.catId); state.categories = state.categories.filter(c => c.id !== inc.catId); state.incomes = state.incomes.filter(x => x !== inc); save(); closeSheet(); render(); },
+  alloc: el => allocSheet(el.dataset.id),
+  'save-alloc': el => { const t = state.txns.find(x => x.id === el.dataset.id), inc = state.incomes.find(i => i.catId === t.catId), from = acct(t.account) ? t.account : inc.accountId, date = $('#alDate').value || todayISO(); let n = 0; $$('[id^=alA]', $('#sheet')).forEach(inp => { const v = r2(parseMoney(inp.value)); if (v > 0) { addTransfer(from, inp.dataset.to, v, date, `${inc.name} → ${accountName(inp.dataset.to)}`); n += v; } }); t.allocated = true; save(); closeSheet(); render(); toast(`${money(n)} recorded as moved ✓`); },
+  'skip-alloc': el => { const t = state.txns.find(x => x.id === el.dataset.id); t.allocated = true; save(); closeSheet(); render(); },
+  'bill-form': el => billForm(el.dataset.id, el.dataset.preset != null ? +el.dataset.preset : null),
+  'save-bill': el => saveBill(el.dataset.id),
+  'bill-preset': el => { const p = BILL_PRESETS[+el.dataset.i]; $('#bName').value = p[0]; $('#bEmoji').value = p[1]; $('#bFreq').value = p[2]; $('#bCat').value = /mortgage/i.test(p[0]) ? 'housing' : 'bills'; $$('.chips .chip', $('#sheet')).forEach(c => c.classList.toggle('on', c === el)); $('#bAmt').focus(); },
+  'del-bill': el => { if (!confirm('Delete this bill?')) return; state.bills = state.bills.filter(b => b.id !== el.dataset.id); save(); closeSheet(); render(); },
+  'sug-add': el => billForm(null, null, detectRecurring()[+el.dataset.i]),
+  'sug-dismiss': el => { state.settings.dismissed = [...(state.settings.dismissed || []), el.dataset.key]; save(); rerenderKeepScroll(); },
   export: exportData,
   restore: () => $('#restoreFile').click(),
   install: async () => { if (deferredInstall) { deferredInstall.prompt(); await deferredInstall.userChoice; deferredInstall = null; render(); } },
   reset: () => { if (confirm('Erase ALL data on this phone? This cannot be undone.') && confirm('Really erase everything? Have you saved a backup?')) { state = defaultState(); save(); setTab('home'); } },
   'add-rule': () => { const m = $('#ruleText').value.trim().toUpperCase(); if (!m) return toast('Type some text to match'); state.rules.unshift({ id: uid(), match: m, catId: $('#ruleCat').value }); save(); render(); toast('Rule added'); },
   'del-rule': el => { state.rules = state.rules.filter(r => r.id !== el.dataset.id); save(); render(); },
-  'reapply-rules': () => { let n = 0; for (const t of state.txns) if (t.catId === 'other' && t.desc) { const c = categorise(t.desc, t.amount < 0, t.account && t.account !== 'bank'); if (c !== 'other') { t.catId = c; n++; } } save(); toast(`${n} re-sorted`); },
+  'reapply-rules': () => { let n = 0; for (const t of state.txns) if (t.catId === 'other' && t.desc) { const c = categorise(t.desc, t.amount < 0, isDebtId(t.account)); if (c !== 'other') { t.catId = c; n++; } } save(); toast(`${n} re-sorted`); },
 };
 document.addEventListener('click', e => {
   const el = e.target.closest('[data-act]'); if (!el) return;
@@ -877,6 +1368,7 @@ document.addEventListener('click', e => {
 });
 const changes = {
   'filter-cat': el => { ui.filterCat = el.value; render(); },
+  'filter-acc': el => { ui.filterAcc = el.value; render(); },
   'plan-budget': el => { const v = parseMoney(el.value); state.settings.planBudget = v >= 0 ? r2(v) : null; save(); render(); },
   income: el => { state.settings.income = r2(parseMoney(el.value)) || 0; save(); $('#budgetSummary').innerHTML = budgetSummary(); },
   'cat-budget': el => { const v = r2(parseMoney(el.value)) || 0; cat(el.dataset.id).budget = v; el.value = v ? v.toFixed(2) : ''; save(); $('#budgetSummary').innerHTML = budgetSummary(); },

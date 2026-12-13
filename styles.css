@@ -224,3 +224,9 @@ table.data td.n, table.data th.n { text-align: right; font-variant-numeric: tabu
 .imp-row select { min-height: 36px; padding: 6px 8px; font-size: 0.85rem; margin-top: 6px; }
 .imp-row.dup { opacity: .5; }
 .preview { overflow-x: auto; }
+
+.icon-btn { width: 44px; height: 44px; border-radius: 12px; border: 0; background: var(--surface); display: grid; place-items: center; cursor: pointer; color: var(--text-2); }
+.icon-btn svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.icon-btn.on { color: var(--accent); }
+.banner .btn.small { min-height: 36px; }
+details summary { cursor: pointer; }

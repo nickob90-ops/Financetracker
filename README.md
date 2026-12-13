@@ -5,20 +5,26 @@ A small app that installs on an Android phone from Chrome. No app store, no acco
 
 ## What it does
 
-- **Quick add**: tap **+**, type the amount, tap a category, Save. It tells you how much is left in that budget.
+- **Quick add**: tap **+**, type the amount, pick a category and the account, then Save. It tells you how much is left in that budget.
   Long-press the home-screen icon for an "Add spend" shortcut.
-- **Budget**: set your monthly take-home pay and a limit per category. The month can start on your payday.
-  Home shows what's left and roughly how much you can spend per day.
-- **Debts**: enter each card or loan's balance, APR, minimum payment and what you actually pay. 0% promo periods are supported.
-  - Debt-free date, total interest still to pay, and a chart of the projected balance
-  - "Highest interest first" (cheapest) or "smallest balance first" (quick wins)
-  - A "what if I paid £25/£50/£100/£200 more?" table
-  - Record payments and log monthly statements (closing balance plus interest charged) to keep a history of what each debt costs you
+- **Accounts**: your current account, joint account, savings, investments and cash, each with a running balance and a net-worth total.
+  Each statement import keeps the balance right. You can also tap **Update balance** and type what your banking app says.
+- **"Will we run low?" forecast**: day-by-day balance for the next 60 days, built from your bills, expected income, planned moves, debt payments and typical weekly spending.
+  It warns you if an account could drop below the safety level you set.
+- **Bills**: water, energy, council tax, insurance, broadband and so on, with how often each is paid, which account it comes from, what's due in the next 30 days and renewal reminders.
+  Importing a statement spots regular payments and offers to add them.
+- **Income plan**: e.g. Child Benefit → Kids savings, or £300 of salary → joint account.
+  When the money arrives it asks you to confirm you've moved it and records the move, so every pound is accounted for.
+- **Budget** (⚙ menu): a monthly limit per category, and the month can start on payday. It shows income minus budgets, debt payments and savings moves.
+- **Debts**: balance, APR, minimum payment and 0% promo periods. It shows your debt-free date, the interest still to pay, highest-interest-first or smallest-balance-first plans, and what paying a bit more would save.
+  Log monthly statements to track the interest each debt costs.
 - **Import statements**: CSV exports from Monzo, Starling, Barclays, Lloyds/Halifax, NatWest, HSBC, Santander, Nationwide, Amex, Barclaycard and others.
-  - Transactions are sorted into categories automatically, and anything already imported is skipped
-  - Interest and fees are flagged
-  - When you change a category it remembers that choice for next time
+  It sorts transactions into categories, skips duplicates and things you already added by hand, flags interest and fees, and learns from your corrections.
 - **Backup / restore** to a JSON file (keep a copy in Google Drive).
+
+### Joint account tip
+The data lives on one phone. Whoever looks after the money can import the joint account's statement each week or month.
+To share with a partner, send them a backup file and they restore it on their phone (it's a copy, not live syncing).
 
 ## Put it online for free (GitHub Pages) — about 10 minutes
 
