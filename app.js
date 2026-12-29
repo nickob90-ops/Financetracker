@@ -661,7 +661,12 @@ function needsYou() {
     const f = forecast(a, 45);
     if (f.warn) out.push({ icon: '⚠️', html: `<b>${esc(a.name)}</b> could go down to <b class="bad">${money(f.low.bal, true)}</b> on ${fmtDay(f.low.date)}. See why`, act: 'why-low', id: a.id });
   }
-  for (const m of missedPayments()) out.push({ icon: '🤔', html: `<b>${esc(m.name)}</b> (${money(m.amount)}, due ${fmtDay(m.date)}) hasn't shown up yet. Did it go out?`, act: 'missed', id: m.key });
+  const missed = missedPayments(), byAcc = {};
+  for (const m of missed) (byAcc[m.account] = byAcc[m.account] || []).push(m);
+  for (const [accId, ms] of Object.entries(byAcc)) {
+    if (ms.length >= 3) out.push({ icon: '📄', html: `<b>${ms.length} payments</b> from ${esc(accountName(accId))} (${ms.slice(0, 3).map(m => esc(m.name)).join(', ')}${ms.length > 3 ? '…' : ''}) haven't shown up yet. Add its latest statement so the app can tick them off.`, act: 'go-import' });
+    else for (const m of ms) out.push({ icon: '🤔', html: `<b>${esc(m.name)}</b> (${money(m.amount)}, due ${fmtDay(m.date)}) hasn't shown up yet. Did it go out?`, act: 'missed', id: m.key });
+  }
   for (const a of spendingAccounts()) {
     const last = [a.anchor && a.anchor.date, a.checked, ...state.txns.filter(t => t.account === a.id && t.source === 'import').map(t => t.date)].filter(Boolean).sort().pop();
     const age = last ? daysBetween(last, todayISO()) : 0;
@@ -2537,8 +2542,8 @@ function pendingAllocs() {
   for (const t of state.txns) {
     if (t.amount >= 0 || t.allocated || t.date < since) continue;
     const inc = state.incomes.find(i => i.catId === t.catId && (i.alloc || []).some(a => acct(a.to)));
-    const since = inc && (inc.allocSince ? addDaysISO(inc.allocSince, -3) : inc.created ? addDaysISO(inc.created, -7) : '');
-    if (inc && (!since || t.date >= since)) out.push({ t, inc });
+    const from = inc && (inc.allocSince ? addDaysISO(inc.allocSince, -3) : inc.created ? addDaysISO(inc.created, -7) : '');
+    if (inc && (!from || t.date >= from)) out.push({ t, inc });
   }
   return out.sort((a, b) => b.t.date.localeCompare(a.t.date));
 }
@@ -2777,7 +2782,7 @@ function forecast(a, days = 60, opts = {}) {
     else {
       // money moved in: already here if this account's own statement shows it, or its balance was set after it went
       const paid = d <= soon && billPaidNear(b, d), landed = d <= soon && state.txns.some(t => t.account === a.id && t.amount < 0 && Math.abs(-t.amount - b.amount) <= 1 && Math.abs(daysBetween(t.date, d)) <= 6);
-      if (landed || (paid && anc && anc >= paid.date)) continue;
+      if (landed || (paid && (paid.toAccount === a.id || (anc && anc >= paid.date)))) continue;
       push(d, b.amount, `From ${accountName(b.accountId)}`, 'move', { act: 'bill-form', id: b.id });
     }
   }
