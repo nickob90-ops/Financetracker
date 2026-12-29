@@ -100,7 +100,7 @@ function migrate(s) {
   s.settings = { ...d.settings, ...(s.settings || {}) };
   s.categories = Array.isArray(s.categories) && s.categories.length ? s.categories : d.categories;
   for (const c of d.categories) if (SYSTEM_CATS.includes(c.id) && !s.categories.find(x => x.id === c.id)) s.categories.push(c);
-  s.txns = s.txns || []; s.debts = s.debts || []; s.rules = s.rules || [];
+  s.txns = s.txns || []; s.debts = s.debts || []; s.rules = s.rules || []; s.skips = Array.isArray(s.skips) ? s.skips : [];
   s.bills = s.bills || []; s.incomes = s.incomes || []; s.inbox = s.inbox || []; s.imports = s.imports || []; s.pots = s.pots || [];
   const tr = s.categories.find(c => c.id === 'transfer'); if (tr && tr.name === 'Transfers (ignored)') tr.name = 'Moving money';
   if (!Array.isArray(s.accounts) || !s.accounts.length) s.accounts = d.accounts;
@@ -555,8 +555,9 @@ function viewHome() {
     const short = sts.safe < 0;
     out += `<div class="muted small">Safe to spend until ${sts.pay.name ? 'payday' : 'your new month'}</div>
       <div class="hero-num num ${short ? 'bad' : ''}">${short ? '−' : ''}${money(Math.abs(sts.safe), true)}</div>
-      <div class="small">${short ? `<b class="bad">You're short before ${esc(fmtDay(sts.pay.date))}.</b> Bills and payments due are more than you have.` : `About <b class="num">${money(sts.perDay, true)} a day</b> for ${sts.days} day${sts.days > 1 ? 's' : ''} · ${sts.pay.name ? esc(sts.pay.name) + ' due ' : 'new month '}${esc(fmtDay(sts.pay.date))}`}</div>
-      <button class="link small" style="margin-top:8px" data-act="safe-why">How is this worked out?</button>`;
+      ${short ? '' : allowanceHTML(dayAllowance())}
+      <div class="small">${short ? `<b class="bad">You're short before ${esc(fmtDay(sts.pay.date))}.</b> Bills and payments due are more than you have.` : `${sts.pay.today ? `<b>Payday today</b> · waiting for ${esc(sts.pay.name)} · ` : ''}${sts.days} day${sts.days > 1 ? 's' : ''} to go · ${sts.pay.name ? esc(sts.pay.name) + ' due ' : 'new month '}${esc(fmtDay(sts.pay.date))}`}</div>
+      <div class="row between" style="margin-top:8px"><button class="link small" data-act="safe-why">How is this worked out?</button><button class="btn small" data-act="afford">🤔 Can I afford it?</button></div>`;
   } else {
     out += `<div class="muted small">Safe to spend until payday</div><div class="hero-num muted">£—</div>
       <p class="small" style="margin:4px 0 10px">Tell the app your current account balance and it'll show what you can safely spend after bills.</p>
@@ -564,8 +565,11 @@ function viewHome() {
   }
   out += `<div class="divider"></div>`;
   if (budget > 0) {
-    const left = r2(budget - spent);
-    out += `<div class="row between small"><span>Spent this month <b class="num">${money(spent, true)}</b> of ${money(budget, true)}</span><span class="${left < 0 ? 'bad' : 'muted'}">${left < 0 ? `${money(-left, true)} over` : `${money(left, true)} left`}</span></div>${budgetBar(spent, budget)}`;
+    // compare spending in the categories you've set limits for with those limits (not your bills against them)
+    const limited = spendCats().filter(c => c.budget > 0), lSpent = r2(sum(limited, c => catSpent(c.id, p.start, p.end)));
+    const left = r2(budget - lSpent), warn = flexLimits().map(c => ({ c, sp: catSpent(c.id, p.start, p.end) })).filter(x => x.sp >= x.c.budget * 0.9);
+    out += `<div class="row between small"><span>Spent <b class="num">${money(lSpent, true)}</b> of your ${money(budget, true)} limits</span><span class="${left < 0 ? 'bad' : 'muted'}">${left < 0 ? `${money(-left, true)} over` : `${money(left, true)} left`}</span></div>${budgetBar(lSpent, budget)}
+      ${warn.length ? `<div class="tiny" style="margin-top:4px">${warn.map(x => `<span class="${x.sp > x.c.budget ? 'bad' : ''}">${x.c.emoji} ${esc(x.c.name)} ${x.sp > x.c.budget ? `${money(x.sp - x.c.budget, true)} over` : `${Math.round(x.sp / x.c.budget * 100)}%`}</span>`).join(' · ')}</div>` : ''}`;
   } else {
     out += `<div class="row between small"><span>Spent this month <b class="num">${money(spent, true)}</b></span><button class="link small" data-act="tab" data-tab="budget">Set limits</button></div>`;
   }
@@ -579,6 +583,9 @@ function viewHome() {
     out += `<div class="card"><h2>Needs you</h2><ul class="list needs">${shown.map(n => `<li data-act="${n.act}" ${n.id ? `data-id="${esc(n.id)}"` : ''} ${n.tab ? `data-tab="${n.tab}"` : ''}><span class="emoji">${n.icon}</span><div class="grow small">${n.html}</div><span class="chev">›</span></li>`).join('')}</ul>
       ${needs.length > 3 ? `<button class="link small" data-act="all-needs">${ui.allNeeds ? 'Show fewer' : `Show ${needs.length - 3} more`}</button>` : ''}</div>`;
   }
+
+  const ins = insights();
+  if (ins.length) out += `<div class="card"><div class="card-head"><h2>How you're doing</h2>${ins.length > 3 ? `<button class="link small" data-act="tab" data-tab="spending">More ›</button>` : ''}</div>${insightsHTML(ins, 3)}</div>`;
 
   // 3. Accounts at a glance
   const owed = r2(sum(activeDebts(), d => d.balance));
@@ -605,11 +612,122 @@ function viewHome() {
   return out;
 }
 
+/* ---------- the budgeter: a daily allowance, what a spend does before you add it, and how you're doing ---------- */
+// bills, rent, subscriptions and interest are planned for; "everyday" spending is everything else
+const FIXED_CATS = new Set(['housing', 'bills', 'subs', 'interest']);
+const flexCat = id => { const c = cat(id); return c.kind === 'spend' && !FIXED_CATS.has(c.id); };
+const everydayTx = (from, to) => state.txns.filter(t => t.date >= from && t.date <= to && t.amount > 0 && inScope(t, 'mine') && flexCat(t.catId) && !t.billId);
+const flexLimits = () => spendCats().filter(c => flexCat(c.id) && c.budget > 0);
+const catSpent = (id, from, to) => r2(sum(state.txns.filter(t => t.catId === id && t.date >= from && t.date <= to && inScope(t, 'mine')), t => t.amount));
+function dayAllowance() {
+  const sts = safeToSpend(); if (!sts) return null;
+  const today = todayISO(), p = periodFor(0), days = Math.max(1, sts.days);
+  const spentToday = r2(sum(everydayTx(today, today), t => t.amount));
+  // safe to spend already has today's spending taken off: add it back for what the day started with
+  let pool = r2(sts.safe + spentToday), capped = false;
+  const lim = flexLimits();
+  if (lim.length) {
+    const limLeft = r2(sum(lim, c => c.budget) - sum(everydayTx(p.start, addDaysISO(today, -1)).filter(t => lim.some(c => c.id === t.catId)), t => t.amount));
+    const daysLeftInMonth = Math.max(1, daysBetween(today, addDaysISO(p.end, 1)));
+    const limPool = r2(Math.max(0, limLeft) * Math.min(1, days / daysLeftInMonth));
+    if (limPool < pool) { pool = limPool; capped = true; }
+  }
+  const per = r2(Math.max(0, pool) / days), left = r2(per - spentToday);
+  const tomorrow = days > 1 ? r2(Math.max(0, pool - spentToday) / (days - 1)) : null;
+  return { per, left, spentToday, tomorrow, capped, days, pool, sts };
+}
+function allowanceHTML(al) {
+  if (!al) return '';
+  const pct = al.per > 0 ? Math.min(100, al.spentToday / al.per * 100) : (al.spentToday > 0 ? 100 : 0);
+  const head = al.per <= 0 ? `<b class="bad">Nothing spare today</b>` : al.left >= 0 ? `<b class="num">${money(al.left, true)}</b> left of ${money(al.per, true)}` : `<b class="bad num">${money(-al.left, true)} over</b> today's ${money(al.per, true)}`;
+  const sub = al.left < 0 && al.tomorrow != null ? `Spend nothing more today and you'll have <b>${money(al.tomorrow, true)} a day</b> after.` : al.spentToday > 0 ? `Spent ${money(al.spentToday)} today.` : 'Nothing spent today yet.';
+  return `<div class="today-box"><div class="row between small"><span>Today</span><span>${head}</span></div>
+    <div class="bar"><span style="width:${pct.toFixed(0)}%;${al.left < 0 ? 'background:var(--bad)' : ''}"></span></div>
+    <div class="tiny muted">${sub}${al.capped ? ' Kept within your spending limits.' : ''}</div></div>`;
+}
+// what adding this spend would do, shown before you tap Add
+function spendImpact(amount, catId, when) {
+  if (!(amount > 0) || !catId) return '';
+  const c = cat(catId), out = [], p = periodFor(0);
+  if (c.budget > 0 && c.kind === 'spend') {
+    const after = r2(c.budget - catSpent(catId, p.start, p.end) - amount);
+    out.push(after >= 0 ? `${c.emoji} Leaves <b>${money(after, true)}</b> of your ${money(c.budget, true)} ${esc(c.name)} limit` : `<span class="bad">${c.emoji} Puts ${esc(c.name)} <b>${money(-after, true)} over</b> its limit</span>`);
+  }
+  if (flexCat(catId) && (!when || when === todayISO())) {
+    const al = dayAllowance();
+    if (al && al.per > 0) { const l = r2(al.left - amount); out.push(l >= 0 ? `📅 ${money(l, true)} left for today after this` : `<span class="bad">📅 ${money(-l, true)} over today's ${money(al.per, true)}</span>${al.tomorrow != null ? ` · then ${money(Math.max(0, r2((al.pool - al.spentToday - amount) / Math.max(1, al.days - 1))), true)} a day` : ''}`); }
+  }
+  return out.join('<br>');
+}
+// putting the money on your debts instead: how much interest that saves
+function debtInstead(amount) {
+  if (!(amount >= 5) || !activeDebts().length) return '';
+  const base = plan(), alt = simulate(activeDebts(), planBudget(), state.settings.strategy, { lump: amount });
+  if (base.never || alt.never) return '';
+  const saved = r2(base.totalInterest - alt.totalInterest), sooner = base.months - alt.months;
+  return saved >= 1 ? `💳 Put on your debts instead, it would save about <b>${money(saved, true)}</b> interest${sooner > 0 ? ` and clear them ${sooner} month${sooner > 1 ? 's' : ''} sooner` : ''}.` : '';
+}
+// "you spent £30 (42%) less on takeaways than at this point last month"
+function insights() {
+  const out = [], today = todayISO(), p = periodFor(0), prev = periodFor(-1), prev2 = periodFor(-2);
+  const upto = state.txns.filter(t => inScope(t, 'mine') && !isDebtId(t.account) && t.date <= today).map(t => t.date).sort().pop() || '';
+  if (!upto || upto < p.start) return (state.skips || []).length ? skipInsight(p) : [];
+  const dayN = daysBetween(p.start, upto), now = upto;
+  const spentIn = (from, to) => everydayTx(from, to);
+  const anyIn = per => state.txns.some(t => t.date >= per.start && t.date <= per.end && inScope(t, 'mine') && t.amount > 0 && kindOf(t) === 'spend');
+  const line = (c, a, b, when) => {
+    const d = r2(a - b), pct = b > 0 ? Math.round(Math.abs(d) / b * 100) : null, less = d < 0;
+    const amt = `${money(Math.abs(d), true)}${pct != null && pct <= 400 ? ` (${pct}%)` : ''}`;
+    return { good: less, score: Math.abs(d), icon: c ? c.emoji : (less ? '🎉' : '👀'),
+      text: `${c ? `<b>${esc(c.name)}</b>: ` : '<b>Everyday spending</b>: '}${a < 0.5 ? `nothing ${when === 'so far' ? 'so far' : when}, against ${money(b, true)} ${when === 'so far' ? 'by this point last month' : 'the month before'} 👏` : `${money(a, true)} ${when}, <span class="${less ? 'good' : 'bad'}">${amt} ${less ? 'less' : 'more'}</span> than ${when === 'last month' ? 'the month before' : 'at this point last month'}`}` };
+  };
+  const cats = spendCats().filter(c => flexCat(c.id));
+  const big = (a, b) => Math.max(a, b) >= 15 && Math.abs(a - b) >= 10 && (b === 0 || Math.abs(a - b) / b >= 0.15);
+  if (anyIn(prev) && dayN >= 3) {
+    const prevTo = addDaysISO(prev.start, dayN) < prev.end ? addDaysISO(prev.start, dayN) : prev.end;
+    const a = r2(sum(spentIn(p.start, now), t => t.amount)), b = r2(sum(spentIn(prev.start, prevTo), t => t.amount));
+    if (b > 20 && Math.abs(a - b) >= 15) out.push({ ...line(null, a, b, 'so far'), score: 1e6 });
+    for (const c of cats) {
+      const x = catSpent(c.id, p.start, now), y = catSpent(c.id, prev.start, prevTo);
+      if (big(x, y)) out.push(line(c, x, y, 'so far'));
+    }
+  }
+  // early in a new month: how last month went against the one before
+  if (dayN <= 6 && anyIn(prev) && anyIn(prev2)) for (const c of cats) {
+    const x = catSpent(c.id, prev.start, prev.end), y = catSpent(c.id, prev2.start, prev2.end);
+    if (big(x, y)) out.push({ ...line(c, x, y, 'last month'), score: Math.abs(x - y) / 2 });
+  }
+  // limits close to running out
+  for (const c of flexLimits()) {
+    const sp = catSpent(c.id, p.start, p.end), left = r2(c.budget - sp), daysLeft = daysBetween(today, p.end) + 1;
+    if (left < 0) out.push({ good: false, score: 5e5 - left, icon: c.emoji, text: `<b>${esc(c.name)}</b> is <span class="bad">${money(-left, true)} over</span> its ${money(c.budget, true)} limit with ${daysLeft} day${daysLeft > 1 ? 's' : ''} to go` });
+    else if (sp >= c.budget * 0.85 && daysLeft > 3) out.push({ good: false, score: 4e5, icon: c.emoji, text: `<b>${esc(c.name)}</b>: only ${money(left, true)} left for ${daysLeft} days` });
+  }
+  // days with no everyday spending, among days the app has records for
+  const lastData = state.txns.filter(t => inScope(t, 'mine')).map(t => t.date).filter(d => d <= today).sort().pop();
+  if (lastData && dayN >= 4) {
+    let free = 0, streak = 0, counting = true;
+    const spent = new Set(spentIn(p.start, today).map(t => t.date));
+    for (let k = 0; k <= dayN; k++) { const d = addDaysISO(today, -k); if (d > lastData) continue; if (d < p.start) break; if (!spent.has(d)) { free++; if (counting) streak++; } else counting = false; }
+    if (free >= 2) out.push({ good: true, score: 3e5, icon: '🌱', text: `<b>${free} no-spend day${free > 1 ? 's' : ''}</b> this month${streak >= 2 ? `, and ${streak} in a row right now` : ''}` });
+  }
+  out.push(...skipInsight(p));
+  return out.sort((a, b) => (b.good - a.good) || b.score - a.score);
+}
+function skipInsight(p) {
+  const sk = (state.skips || []).filter(x => x.date >= p.start);
+  return sk.length ? [{ good: true, score: 6e5, icon: '💪', text: `You skipped <b>${sk.length} thing${sk.length > 1 ? 's' : ''}</b> this month and kept <b class="good">${money(sum(sk, x => x.amount), true)}</b>` }] : [];
+}
+function insightsHTML(list, max) {
+  const shown = max ? list.slice(0, max) : list;
+  return shown.length ? `<ul class="list insights">${shown.map(x => `<li><span class="emoji">${x.icon}</span><div class="grow small">${x.text}</div></li>`).join('')}</ul>` : '';
+}
+
 function comingUp(days) {
   const today = todayISO(), end = addDaysISO(today, days), out = [];
   for (const u of upcomingBills(days)) if (!u.paid && u.date >= today) out.push({ date: u.date, name: u.b.name, emoji: u.b.emoji || '🧾', amount: -u.b.amount, account: accountName(u.b.accountId), act: 'bill-form', id: u.b.id });
   for (const inc of state.incomes) for (const d of incomeDates(inc, today, end)) if (!incomeArrived(inc, d)) out.push({ date: d, name: inc.name, emoji: inc.emoji || '💰', amount: inc.amount, account: accountName(inc.accountId), act: 'inc-form', id: inc.id });
-  for (const db of activeDebts()) if (db.payDay) { for (const d of debtDates(db, today, end).filter(d => !debtPaidNear(db, d))) out.push({ date: d, name: `${db.name} payment`, emoji: '💳', amount: -Math.min(plannedPayment(db), db.balance), account: db.accountId ? accountName(db.accountId) : 'not linked to an account', act: 'debt-form', id: db.id }); }
+  for (const db of activeDebts()) if (db.payDay) { for (const d of debtDates(db, today, end).filter(d => !debtPaidNear(db, d))) out.push({ date: d, name: `${db.name} payment`, emoji: '💳', amount: -Math.min(plannedPayment(db), db.balance), account: accountName(payAccOf(db)) || 'your account', act: 'debt-form', id: db.id }); }
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -829,15 +947,18 @@ function viewSpending() {
   // compare with the previous 3 months that have anything in them
   const prevPs = [1, 2, 3].map(i => txnsIn(periodFor(ui.offset - i), scope)).filter(t => t.length);
   const usual = id => prevPs.length >= 2 ? r2(sum(prevPs, tx => sum(tx.filter(t => t.catId === id), t => t.amount)) / prevPs.length) : null;
-  const trend = (id, sp) => { const u = usual(id); if (u == null) return ''; const d = r2(sp - u); if (Math.abs(d) < Math.max(15, u * 0.2)) return ''; return `<div class="tiny ${d > 0 ? 'bad' : 'good'}">${d > 0 ? '↑' : '↓'} ${money(Math.abs(d), true)} ${d > 0 ? 'more' : 'less'} than usual (${money(u, true)})${ui.offset === 0 && d > 0 ? ' so far' : ''}</div>`; };
+  const sameP = ui.offset === 0 && periodFor(-1).start ? (() => { const pv = periodFor(-1), dn = daysBetween(p.start, todayISO()); return { from: pv.start, to: addDaysISO(pv.start, dn) < pv.end ? addDaysISO(pv.start, dn) : pv.end }; })() : null;
+
+  const trend = (id, sp) => { if (sameP && scope === 'mine') { const u = catSpent(id, sameP.from, sameP.to); const d = r2(sp - u); if (Math.abs(d) < 10 || (u > 0 && Math.abs(d) / u < 0.15)) return ''; return `<div class="tiny ${d > 0 ? 'bad' : 'good'}">${d > 0 ? '↑' : '↓'} ${money(Math.abs(d), true)} ${d > 0 ? 'more' : 'less'} than this point last month (${money(u, true)})</div>`; } const u = usual(id); if (u == null) return ''; const d = r2(sp - u); if (Math.abs(d) < Math.max(15, u * 0.2)) return ''; return `<div class="tiny ${d > 0 ? 'bad' : 'good'}">${d > 0 ? '↑' : '↓'} ${money(Math.abs(d), true)} ${d > 0 ? 'more' : 'less'} than usual (${money(u, true)})${ui.offset === 0 && d > 0 ? ' so far' : ''}</div>`; };
   const where = cats.length ? `<div class="card"><div class="card-head"><h2>Where it went</h2><button class="link small" data-act="tab" data-tab="budget">Limits</button></div>` + shownCats.map(({ c, spent: sp }) => `
       <div class="cat-row tap" data-act="filter-cat" data-id="${c.id}"><div class="row"><span class="emoji">${c.emoji}</span><div class="grow"><div class="row between"><span>${esc(c.name)}</span><span class="num">${money(sp)}${c.budget > 0 ? `<span class="muted small"> / ${money(c.budget, true)}</span>` : ''}</span></div>
       ${budgetBar(sp, c.budget)}${trend(c.id, sp)}</div></div></div>`).join('') + (cats.length > 5 ? `<button class="link small" data-act="all-cats">${ui.allCats ? 'Show fewer' : `Show all ${cats.length}`}</button>` : '') + `</div>` : '';
   const sharedName = shared.length === 1 ? `${ACC_EMOJI[shared[0].type] || '👫'} ${esc(shared[0].name)}` : '👫 Shared';
   const scopeBar = shared.length ? `<div class="seg" style="margin-bottom:6px"><button class="${scope === 'mine' ? 'on' : ''}" data-act="scope" data-s="mine">My money</button><button class="${scope === 'shared' ? 'on' : ''}" data-act="scope" data-s="shared">${sharedName}</button><button class="${scope === 'all' ? 'on' : ''}" data-act="scope" data-s="all">Both</button></div>
     <p class="tiny muted" style="margin:0 0 12px">${scope === 'mine' ? 'Your own accounts and cards. Shared accounts are kept separate.' : scope === 'shared' ? 'Only what goes in and out of shared accounts.' : 'Everything together.'}</p>` : '';
+  const insAll = ui.offset === 0 && scope === 'mine' ? insights() : [];
   return `<button class="btn primary block" style="margin-bottom:14px" data-act="go-import">＋ Add statements (PDF or CSV)</button>
-  ${scopeBar}
+  ${scopeBar}${insAll.length ? `<div class="card"><h2>How you're doing</h2>${insightsHTML(insAll)}</div>` : ''}
   ${ui.filterCat ? insideCategory(ui.filterCat, all, prevPs) : ''}
   <div class="period-nav"><button data-act="period" data-d="-1" aria-label="Previous month">‹</button><div style="text-align:center"><b>${esc(p.label)}</b><div class="muted small">${money(spent)} spent</div></div><button data-act="period" data-d="1" aria-label="Next month" ${ui.offset >= 0 ? 'disabled' : ''}>›</button></div>
   ${where}
@@ -1058,15 +1179,23 @@ function sharedMonth(a) {
   return { ins, outs, inn, potIn, out, left: r2(inn - out), pots };
 }
 function budgetSummary() {
-  const budget = totalBudget(), income = incomeMonthly(), moves = r2(movesMonthly() + toSavingsMonthly() + toSharedMonthly());
+  // one sum for the month: income, minus bills, debt payments and money moved, leaves what your limits can use
+  const income = incomeMonthly(), toShared = toSharedMonthly(), toSave = r2(movesMonthly() + toSavingsMonthly());
   const debtPlan = activeDebts().length ? planBudget() : 0;
-  const spare = r2(income - budget - debtPlan - moves);
-  const billsPM = r2(sum(myBills(), perMonth));
-  return `<table class="data"><tr><td>Income${!state.settings.income && state.incomes.length ? ' <span class="muted tiny">(from your income list)</span>' : ''}</td><td class="n">${money(income)}</td></tr><tr><td>Spending budgets</td><td class="n">${money(budget)}</td></tr><tr><td>Debt payments (from your plan)</td><td class="n">${money(debtPlan)}</td></tr>${moves ? `<tr><td>Moved to savings / investments</td><td class="n">${money(moves)}</td></tr>` : ''}
-    <tr><td><b>${spare >= 0 ? 'Left over' : 'Short by'}</b></td><td class="n"><b class="${spare >= 0 ? 'good' : 'bad'}">${money(Math.abs(spare))}</b></td></tr></table>
-    ${income && spare < 0 ? '<p class="small bad">⚠ You’ve planned more than you earn. Trim a budget or the debt plan.</p>' : ''}
-    ${income && spare > 0 && activeDebts().length ? `<p class="small muted">Tip: put some of that ${money(spare, true)} towards debts — see the “What if” table on the Debts tab.</p>` : ''}
-    ${billsPM ? `<p class="small muted">Your bills add up to about ${money(billsPM, true)}/month. Make sure the Bills, Rent/mortgage and Subscriptions budgets cover them.</p>` : ''}`;
+  const billsPM = r2(sum(myBills(), perMonth)), fixedBudgets = r2(sum(spendCats().filter(c => !flexCat(c.id)), c => c.budget));
+  const bills = Math.max(billsPM, fixedBudgets), limits = r2(sum(flexLimits(), c => c.budget));
+  const free = r2(income - bills - debtPlan - toShared - toSave), spare = r2(free - limits);
+  const row = (l, v, cls = '') => `<tr><td>${l}</td><td class="n ${cls}">${money(v)}</td></tr>`;
+  return `<table class="data">${row(`Income${!state.settings.income && state.incomes.length ? ' <span class="muted tiny">(from your income list)</span>' : ''}`, income)}
+    ${bills ? row(`− Your bills${billsPM >= fixedBudgets ? ' <span class="muted tiny">(from Plan)</span>' : ''}`, bills) : ''}
+    ${debtPlan ? row('− Debt payments (your plan)', debtPlan) : ''}
+    ${toShared ? row('− Moved to the joint account', toShared) : ''}
+    ${toSave ? row('− Moved to savings / investments', toSave) : ''}
+    <tr><td><b>Left for everyday spending</b></td><td class="n"><b>${money(free)}</b></td></tr>
+    ${row('Your everyday limits add up to', limits)}
+    <tr><td><b>${spare >= 0 ? 'Not given a job yet' : 'Limits are more than you have by'}</b></td><td class="n"><b class="${spare >= 0 ? 'good' : 'bad'}">${money(Math.abs(spare))}</b></td></tr></table>
+    ${income && spare < 0 ? `<p class="small bad">⚠ Your limits are ${money(-spare, true)} more than what's left after bills, debts and moves. Trim a limit, or the app will run short before payday.</p>` : ''}
+    ${income && spare > 20 && activeDebts().length ? `<p class="small muted">💡 ${money(spare, true)} hasn't got a job. Putting it on your debts would ${(() => { const b = plan(), a = plan(spare); return !b.never && !a.never && b.months > a.months ? `clear them ${b.months - a.months} months sooner and save about ${money(b.totalInterest - a.totalInterest, true)} interest` : 'cut the interest you pay'; })()}.</p>` : ''}`;
 }
 function viewBudget() {
   const cats = spendCats(), income = Number(state.settings.income) || 0;
@@ -1159,6 +1288,7 @@ function quickAdd(pre) {
     <input type="text" id="qaType" class="qa-type" placeholder="Type it, e.g. bike insurance 32.50" autocomplete="off" enterkeyhint="done">
     <div id="qaMatch" class="qa-match small"></div>
     <div class="qa-amount num" id="qaAmt">£0</div>
+    <div id="qaImpact" class="qa-impact small"></div>
     <div id="qaPlaces"></div>
     <div class="tiny muted" style="margin:2px 0 6px">Category</div><div class="chips scroll" id="qaCats"></div>
     <button type="button" class="qa-details" data-act="qa-details" id="qaSummary"></button>
@@ -1259,7 +1389,7 @@ function qaTyped() {
   if (p.isIn !== s.isIn) { s.isIn = p.isIn; $$('[data-act="qa-dir"]').forEach(b => b.classList.toggle('on', (b.dataset.in === '1') === s.isIn)); }
   const m = matchTyped(p.label, s.isIn, p.amount);
   s.typed = m; s.billId = m && m.kind === 'bill' ? m.bill.id : null; s.debtId = m && m.kind === 'debt' ? m.debt.id : null;
-  if (m) { s.note = m.note; if (m.catId) s.catId = m.catId; if ($('#tNote')) $('#tNote').value = ''; }
+  if (m) { s.note = m.note; s.catId = m.catId || null; if ($('#tNote')) $('#tNote').value = ''; }
   else if (p.label) { s.note = titleWords(p.label); s.catId = null; }
   if (m && m.account && $('#tAcc') && [...$('#tAcc').options].some(o => o.value === m.account)) $('#tAcc').value = m.account;
   const c = m && m.catId ? cat(m.catId) : null;
@@ -1282,7 +1412,9 @@ function qaRefresh(all) {
   const s = ui.sheet; if (!s || !s.quick) return;
   const amt = s.amt || '0';
   $('#qaAmt').textContent = (s.isIn ? '+£' : '£') + amt;
-  $('#qaSave').textContent = parseFloat(amt) > 0 ? `Add ${s.isIn ? '+' : ''}£${amt}${s.note ? ` · ${s.note}` : ''}` : 'Add';
+  $('#qaSave').textContent = s.check ? (parseFloat(amt) > 0 ? `I bought it · add £${amt}` : 'I bought it · add it') : parseFloat(amt) > 0 ? `Add ${s.isIn ? '+' : ''}£${amt}${s.note ? ` · ${s.note}` : ''}` : 'Add';
+  const imp = $('#qaImpact');
+  if (imp) { const a = parseFloat(amt) || 0, w = $('#tDate') ? $('#tDate').value : todayISO(); imp.innerHTML = s.isIn ? '' : [!s.catId && a > 0 ? '<span class="muted">Pick what it is to see how it fits your limits.</span>' : spendImpact(a, s.catId, w), s.check ? debtInstead(a) : ''].filter(Boolean).join('<br>'); }
   if (all) {
     const places = s.isIn ? [] : usualPlaces();
     $('#qaPlaces').innerHTML = places.length ? `<div class="tiny muted" style="margin:2px 0 6px">Your usual places</div><div class="chips scroll">${places.map(x => `<button type="button" class="chip ${s.note === x.name ? 'on' : ''}" data-act="qa-place" data-name="${esc(x.name)}" data-cat="${x.catId}">${cat(x.catId).emoji} ${esc(x.name)}</button>`).join('')}</div>` : '';
@@ -1299,6 +1431,20 @@ function qaKey(k) {
   else if (k === '.') { if (!a.includes('.')) a = (a || '0') + '.'; }
   else { if (/\.\d\d$/.test(a) || a.replace('.', '').length >= 7) return; a = a === '0' ? k : a + k; }
   s.amt = a; qaRefresh();
+}
+function affordCheck() {
+  quickAdd(); const s = ui.sheet; s.check = true;
+  const panel = $('#sheet .sheet-panel');
+  panel.insertAdjacentHTML('afterbegin', `<h2 style="text-align:center;margin:0 0 4px">Can I afford it?</h2><p class="tiny muted" style="text-align:center;margin:0 0 8px">Type the price and pick what it is. Nothing is added unless you buy it.</p>`);
+  $('#qaSave').insertAdjacentHTML('afterend', `<button class="btn block" style="margin-top:8px" data-act="qa-skip">I'll skip it 💪</button>`);
+  qaRefresh(true);
+}
+function qaSkip() {
+  const s = ui.sheet, amt = r2(parseFloat(s.amt));
+  if (!(amt > 0)) return toast('Type the price first');
+  state.skips = [...(state.skips || []).filter(x => x.date >= addDaysISO(todayISO(), -400)), { date: todayISO(), amount: amt, note: ($('#qaType') && $('#qaType').value.trim()) || s.note || '', catId: s.catId }];
+  const p = periodFor(0), tot = sum(state.skips.filter(x => x.date >= p.start), x => x.amount);
+  save(); closeSheet(); render(); toast(`Nice: ${money(amt, true)} kept. ${money(tot, true)} kept this month by skipping.`);
 }
 function qaSave() {
   const s = ui.sheet, amt = r2(parseFloat(s.amt));
@@ -3250,6 +3396,8 @@ const actions = {
   'qa-allcats': () => { ui.sheet.allCats = true; qaRefresh(true); },
   'qa-details': () => { $('#qaMore').classList.toggle('hidden'); },
   'qa-save': qaSave,
+  'qa-skip': qaSkip,
+  afford: affordCheck,
   'pays-save': savePays,
   inbox: () => inboxFlow(),
   'native-access': () => { try { FT_native.openAccess(); } catch (e) { toast('Open Settings → Notifications → Device & app notifications'); } },

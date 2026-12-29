@@ -309,3 +309,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
 .qa-match { min-height: 0; margin: 0 2px 4px; }
 .qa-match:empty { display: none; }
 .qa-match .check { margin: 6px 0 0; }
+/* today's allowance, spend impact, insights */
+.today-box { margin: 10px 0 6px; padding: 10px 12px; border-radius: 12px; background: var(--chip, rgba(127,127,127,.08)); }
+.today-box .bar { margin: 6px 0 4px; }
+.qa-impact { text-align: center; min-height: 0; margin: -2px 0 8px; line-height: 1.5; }
+.qa-impact:empty { display: none; }
+.list.insights li { cursor: default; }
