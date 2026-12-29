@@ -986,6 +986,18 @@ function viewMore() {
     <button class="btn primary block" data-act="go-import">＋ Add statements</button>
     <button class="btn block" style="margin-top:8px" data-act="tab" data-tab="rules">Category rules (${state.rules.length})</button></div>
     ${state.settings.setupHidden && setupSteps().some(x => !x.done && !x.skipped) ? '<button class="btn block" style="margin-bottom:14px" data-act="setup-show">Show the setup checklist on Home</button>' : ''}
+  <div class="card"><h2>Log payments from Nationwide's notifications</h2>
+    <p class="small muted" style="margin-top:0"><b>Quick way:</b> screenshot the notification, then share it to Finances (or tap ＋ → details → 📸). It fills in the amount and the shop for you.</p>
+    <details><summary class="small"><b>Automatic way</b> (free MacroDroid app, about 5 minutes)</summary>
+      <ol class="small" style="padding-left:18px">
+        <li>Install <b>MacroDroid</b> from the Play Store and allow it to read notifications.</li>
+        <li>Add a macro. <b>Trigger:</b> Notification received → app <b>Nationwide</b> → text contains <b>£</b>.</li>
+        <li><b>Action:</b> Open website / URL → paste the link below, then add the magic text <b>[notification]</b> straight after <code>#pay=</code>.</li>
+        <li>Save. Next time a payment goes out, Finances opens with it filled in. Tap <b>Add</b>.</li>
+      </ol>
+      <button class="btn block" data-act="copy-pay-link">Copy the link</button>
+      <p class="tiny muted">The notification text goes from MacroDroid straight into this app on your phone. The part after # is never sent to any website. If the app is locked, it asks for your passcode first.</p>
+    </details></div>
   <div class="card"><h2>Passcode</h2><p class="small muted" style="margin-top:0">${cryptoKey ? '🔒 On. Your data is encrypted and needs your passcode to open.' : 'Off. Anyone who can open your phone can open the app.'}</p>
     <button class="btn block ${cryptoKey ? '' : 'primary'}" data-act="security">${cryptoKey ? 'Passcode settings' : 'Set a passcode'}</button></div>
   <div class="card"><h2>Backup</h2><p class="small muted" style="margin-top:0">Your data lives only on this phone. If you clear Chrome's data or lose the phone, it's gone, so save a backup now and then (e.g. to Google Drive).</p>
@@ -1031,18 +1043,20 @@ function usualCats(isIn) {
   const def = isIn ? [] : ['groceries', 'eating', 'fuel', 'transport', 'shopping', 'fun'];
   return pool.map(c => ({ c, score: (n[c.id] || 0) + (def.includes(c.id) ? 0.5 : 0) })).sort((a, b) => b.score - a.score).map(x => x.c);
 }
-function quickAdd() {
+function quickAdd(pre) {
   const last = state.categories.some(c => c.id === state.settings.lastCat) ? state.settings.lastCat : 'groceries';
-  ui.sheet = { quick: true, isIn: false, catId: last, amt: '', note: '', allCats: false };
-  openSheet(`<div class="seg" style="max-width:260px;margin:0 auto 6px"><button class="on" data-act="qa-dir" data-in="0">Money out</button><button data-act="qa-dir" data-in="1">Money in</button></div>
+  const isIn = !!(pre && pre.isIn);
+  ui.sheet = { quick: true, isIn, catId: (pre && pre.catId) || (isIn ? 'income' : last), amt: pre && pre.amount ? pre.amount.toFixed(2) : '', note: (pre && pre.note) || '', allCats: false };
+  openSheet(`${pre ? `<p class="tiny muted" style="text-align:center;margin:0 0 6px">📲 From ${esc(pre.from || 'your notification')}. Check it, then tap Add.</p>` : ''}<div class="seg" style="max-width:260px;margin:0 auto 6px"><button class="${isIn ? '' : 'on'}" data-act="qa-dir" data-in="0">Money out</button><button class="${isIn ? 'on' : ''}" data-act="qa-dir" data-in="1">Money in</button></div>
     <div class="qa-amount num" id="qaAmt">£0</div>
     <div id="qaPlaces"></div>
     <div class="tiny muted" style="margin:2px 0 6px">Category</div><div class="chips scroll" id="qaCats"></div>
     <button type="button" class="qa-details" data-act="qa-details" id="qaSummary"></button>
     <div id="qaMore" class="hidden">
       <label class="field"><span>What was it? (optional)</span><input type="text" id="tNote" placeholder="e.g. Greggs"></label>
-      <div class="field-row"><label class="field"><span>Date</span><input type="date" id="tDate" value="${todayISO()}" max="${todayISO()}" data-change="qa-field"></label>
-      <label class="field"><span>Paid from</span><select id="tAcc" data-change="qa-field">${accountOptions(defaultAccountId(), { cards: true })}</select></label></div></div>
+      <div class="field-row"><label class="field"><span>Date</span><input type="date" id="tDate" value="${(pre && pre.date) || todayISO()}" max="${todayISO()}" data-change="qa-field"></label>
+      <label class="field"><span>Paid from</span><select id="tAcc" data-change="qa-field">${accountOptions(defaultAccountId(), { cards: true })}</select></label></div>
+      <label class="btn block" for="qaShot" style="margin-bottom:10px">📸 Fill in from a screenshot of a payment notification</label><input type="file" id="qaShot" accept="image/*" hidden></div>
     <div class="keypad qa-keys">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button type="button" data-act="qa-key" data-k="${k}" aria-label="${k === '⌫' ? 'Delete' : k}">${k}</button>`).join('')}</div>
     <button class="btn primary block big" data-act="qa-save" id="qaSave">Add</button>`, () => qaRefresh(true));
 }
@@ -1084,6 +1098,62 @@ function addManualTxn(t, isIn) {
     msg = sp > c.budget ? `⚠ ${c.name}: ${money(sp - c.budget)} over your limit` : `Added · ${money(c.budget - sp)} left for ${c.name}`;
   }
   save(); closeSheet(); render(); toast(msg);
+}
+
+/* ---------- payment notifications, e.g. "You've spent £4.50 at GREGGS" ---------- */
+const PAY_IN_RE = /\b(received|paid in|paid into|credited|credit of|deposit(?:ed)?|refund(?:ed)?|came in|money in|incoming)\b/i;
+const PAY_OUT_RE = /\b(spent|spend|paid|payment|purchase|debit(?:ed)?|withdrawn|withdrawal|sent|transaction|direct debit|standing order|taken|went out|money out|outgoing)\b/i;
+const NOTE_JUNK = /^(nationwide|nationwide building society|now|\d+\s*(m|min|mins|h|hr|hrs)( ago)?|yesterday|today|\d{1,2}:\d{2}( ?[ap]m)?)$/i;
+function cleanPayee(x) {
+  return String(x || '').replace(/\b(?:has|have|was|is) (?:left|gone|been|now|just|successfully).*$/i, '').replace(/\b(?:left|leaving) your account.*$/i, '').replace(/\b(?:on|using|with) (?:your )?(?:debit |credit )?card.*$/i, '').replace(/\b(?:from|to|in|into) your (?:current )?account.*$/i, '').replace(/\b(?:card )?ending (?:in )?\d{3,4}.*$/i, '')
+    .replace(/\b(?:on|at) \d{1,2}[:/.]\d{2}.*$/i, '').replace(/\bfor £.*$/i, '').replace(/\b(?:of|for)\s*$/i, '').replace(/[.,;:!·•\-–\s]+$/, '').replace(/^[.,;:!·•\-–\s]+/, '').trim();
+}
+// find every payment in some text (a notification, or a screenshot of several)
+function parsePaymentNotes(text) {
+  const lines = String(text || '').split(/\n+/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean), out = [];
+  for (let i = 0; i < lines.length; i++) {
+    const L = lines[i], m = L.match(/£\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/);
+    if (!m) continue;
+    const amount = r2(parseFloat(m[1].replace(/,/g, ''))); if (!(amount > 0) || amount > 100000) continue;
+    const before = L.slice(0, m.index), after = L.slice(m.index + m[0].length), near = `${lines[i - 1] || ''} ${L}`;
+    let payee = (after.match(/\b(?:at|to|from|with|in)\s+(.+)/i) || [])[1] || (before.match(/\b(?:at|to|from|with)\s+(.+?)\s*(?:of|for)?\s*$/i) || [])[1] || '';
+    payee = cleanPayee(payee);
+    if (!payee) { const nx = lines[i + 1] || ''; if (nx && !/£/.test(nx) && !NOTE_JUNK.test(nx) && !PAY_OUT_RE.test(nx) && nx.length < 60) payee = cleanPayee(nx); }
+    if (!payee) { const rest = cleanPayee(after.replace(/^\s*(?:at|to|from|with|in)\s+/i, '')); if (rest && /[A-Za-z]{3}/.test(rest)) payee = rest; }
+    const isIn = PAY_IN_RE.test(L) || (!PAY_OUT_RE.test(L) && PAY_IN_RE.test(near));
+    out.push({ amount, payee, isIn, worded: PAY_IN_RE.test(near) || PAY_OUT_RE.test(near) || /nationwide/i.test(near) });
+  }
+  return out;
+}
+// turn found payments into quick-add (one) or a short list (several)
+function paymentsFlow(list, from) {
+  const today = todayISO();
+  const items = list.map(p => {
+    const note = p.payee ? (prettyDesc(p.payee) || p.payee) : '';
+    let catId = p.isIn ? categorise(p.payee, true, false) : categorise(p.payee, false, false, p.amount);
+    const bill = !p.isIn && p.payee && state.bills.find(b => b.match && hasWords(p.payee, b.match));
+    if (bill && !bill.toAccount) catId = bill.catId || 'bills';
+    if (!p.isIn && catId === 'other' && note) { const prev = [...state.txns].reverse().find(t => t.note && normName(t.note) === normName(note)); if (prev) catId = prev.catId; }
+    const dup = state.txns.some(t => t.date === today && Math.abs(Math.abs(t.amount) - p.amount) < 0.005 && (!note || normName(t.note || t.desc || '') === normName(note)));
+    return { ...p, note, catId, dup, date: today };
+  });
+  if (items.length === 1) { const x = items[0]; if (x.dup) toast(`You've already added ${money(x.amount)}${x.note ? ' · ' + x.note : ''} today`); return quickAdd({ amount: x.amount, note: x.note, catId: x.catId, isIn: x.isIn, date: x.date, from }); }
+  ui.pays = items;
+  openSheet(`<h2>Payments in ${esc(from || 'your screenshot')}</h2><p class="small muted" style="margin-top:0">Untick any you don't want, check the categories, then add them.</p>
+    ${items.map((x, i) => `<div class="card" style="margin:0 0 8px;padding:10px 12px"><label class="check" style="margin:0"><input type="checkbox" class="payInc" data-i="${i}" ${x.dup ? '' : 'checked'}><span><b class="num ${x.isIn ? 'good' : ''}">${x.isIn ? '+' : ''}${money(x.amount)}</b> ${esc(x.note || 'Unknown')}${x.dup ? ' <span class="tiny muted">· looks already added</span>' : ''}</span></label>
+      <select class="payCat" data-i="${i}" style="margin-top:6px">${catOptions(x.catId)}</select></div>`).join('')}
+    <label class="field"><span>Paid from</span><select id="payAcc">${accountOptions(defaultAccountId(), { cards: true })}</select></label>
+    <button class="btn primary block" data-act="pays-save">Add these</button>`);
+}
+function savePays() {
+  const items = ui.pays || [], acc = $('#payAcc').value; let n = 0;
+  for (const el of $$('.payInc')) if (el.checked) { const x = items[+el.dataset.i], c = $(`.payCat[data-i="${el.dataset.i}"]`).value; state.txns.push({ id: uid(), source: 'manual', created: Date.now(), date: x.date, amount: x.isIn ? -x.amount : x.amount, catId: c, note: x.note, account: acc }); n++; }
+  ui.pays = null; save(); closeSheet(); render(); toast(n ? `Added ${n} payment${n > 1 ? 's' : ''} ✓` : 'Nothing added');
+}
+function takePaymentText(text) {
+  const found = parsePaymentNotes(text);
+  if (!found.length) { toast("Couldn't find an amount in that notification"); return quickAdd(); }
+  paymentsFlow(found, 'your Nationwide notification');
 }
 
 /* ---------- transaction sheet ---------- */
@@ -1403,13 +1473,13 @@ async function readPictures(canvases, label, status) {
   return pages;
 }
 function readingSheet(title, note) {
-  if (!$('#ocrMsg')) openSheet(`<h2>📷 Reading your bill</h2><p id="ocrMsg" class="small"></p><div class="bar"><span id="ocrBar" style="width:0%"></span></div><p id="ocrNote" class="tiny muted"></p><p class="tiny muted">The text is read on this phone. Nothing is uploaded.</p>`);
+  if (!$('#ocrMsg')) openSheet(`<h2>📷 Reading your picture</h2><p id="ocrMsg" class="small"></p><div class="bar"><span id="ocrBar" style="width:0%"></span></div><p id="ocrNote" class="tiny muted"></p><p class="tiny muted">The text is read on this phone. Nothing is uploaded.</p>`);
   $('#ocrMsg').textContent = title; if (note != null) $('#ocrNote').textContent = note;
   const pc = title.match(/(\d+)%/); if (pc) $('#ocrBar').style.width = pc[1] + '%';
 }
 async function handleBillFiles(files, keepQueue) {
   if (!keepQueue || !ui.billQueue) ui.billQueue = [];
-  const list = [...files]; let usedOcr = false;
+  const list = [...files]; let usedOcr = false; const pays = [];
   for (const [i, f] of list.entries()) {
     const label = list.length > 1 ? `${f.name} (${i + 1} of ${list.length})` : 'your bill';
     try {
@@ -1423,6 +1493,7 @@ async function handleBillFiles(files, keepQueue) {
         pages = await readPictures([c], label, readingSheet);
       } else { toast(`${f.name} isn't a PDF or a photo`); continue; }
       const full = pages.flat().map(r => r.text).join('\n');
+      if (fromPhoto === 'photo' && !looksLikeBill(full)) { const found = parsePaymentNotes(full).filter(x => x.worded); if (found.length) { pays.push(...found); continue; } }
       if (full.replace(/\s/g, '').length < 40) { toast(`Couldn't make out any writing in ${f.name}. Try a sharper, flatter photo in good light.`); continue; }
       if (!fromPhoto && !looksLikeBill(full)) { const st = await parsePdfStatement(f, pages); if (st.rows.length) { toast(`${f.name} looks like a bank statement. Use “Add statements” for that.`); continue; } }
       const info = parseBill(pages, f.name); info.fromPhoto = fromPhoto;
@@ -1431,12 +1502,14 @@ async function handleBillFiles(files, keepQueue) {
     } catch (e) { console.error(e); toast(/load|fetch|network/i.test(String(e)) ? 'The text reader needs the internet the first time. Try again when you’re online.' : `Couldn't read ${f.name}`); }
   }
   if (usedOcr) stopOcr();
+  if (pays.length) { if (ui.billQueue.length) ui.paysAfterBills = pays; else { if ($('#ocrMsg')) closeSheet(); return paymentsFlow(pays, 'your screenshot'); } }
   if (ui.billQueue.length || ui.foundAfterBills) nextBillSheet(); else if ($('#ocrMsg')) closeSheet();
 }
 function nextBillSheet() {
   const info = (ui.billQueue || []).shift();
   $('#toast').classList.remove('show');
   if (info) return billPdfSheet(info);
+  if (ui.paysAfterBills) { const p = ui.paysAfterBills; ui.paysAfterBills = null; return paymentsFlow(p, 'your screenshot'); }
   closeSheet();
   if (ui.foundAfterBills) { ui.foundAfterBills = false; if (detectRecurring().length + detectIncome().length + detectTransfers().length) setTimeout(foundSheet, 300); }
 }
@@ -2818,6 +2891,8 @@ const actions = {
   'qa-allcats': () => { ui.sheet.allCats = true; qaRefresh(true); },
   'qa-details': () => { $('#qaMore').classList.toggle('hidden'); },
   'qa-save': qaSave,
+  'pays-save': savePays,
+  'copy-pay-link': async () => { const link = `${location.origin}${location.pathname}#pay=`; try { await navigator.clipboard.writeText(link); toast('Link copied ✓'); } catch (e) { prompt('Copy this link:', link); } },
   'safe-why': safeWhySheet,
   'why-low': el => whyLowSheet(el.dataset.id),
   'transfer-to': el => transferSheet(state.accounts.find(a => a.id !== el.dataset.id && ['current', 'savings'].includes(a.type))?.id || state.accounts.find(a => a.id !== el.dataset.id)?.id, el.dataset.id),
@@ -2959,6 +3034,7 @@ const changes = {
 document.addEventListener('change', e => {
   const el = e.target;
   if (el.id === 'impFile' && el.files.length) return handleImportFiles([...el.files]);
+  if (el.id === 'qaShot' && el.files[0]) { const f = el.files[0]; el.value = ''; closeSheet(); return handleBillFiles([f]); }
   if (el.id === 'restoreFile' && el.files[0]) { const f = el.files[0]; el.value = ''; return restoreData(f, ui.restorePick || 'replace'); }
   if (el.id === 'billFile' && el.files.length) { const f = [...el.files]; el.value = ''; return handleBillFiles(f); }
   if (el.id === 'tAcc' && $('#tPotWrap')) $('#tPotWrap').innerHTML = potPicker(el.value);
@@ -3135,7 +3211,11 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 
 let pendingAdd = !!new URLSearchParams(location.search).get('add');
 let pendingShare = new URLSearchParams(location.search).has('shared');
-if (pendingAdd || pendingShare) history.replaceState(null, '', location.pathname);
+// an automation app (e.g. MacroDroid) can open the app with a notification's text after #pay= ; the part after # never leaves the phone
+const payFromUrl = () => new URLSearchParams(location.hash.slice(1)).get('pay') || new URLSearchParams(location.search).get('pay') || '';
+let pendingPay = payFromUrl();
+if (pendingAdd || pendingShare || pendingPay) history.replaceState(null, '', location.pathname);
+window.addEventListener('hashchange', () => { const t = payFromUrl(); if (!t) return; history.replaceState(null, '', location.pathname); if (localStorage.getItem(ENC) && !cryptoKey) pendingPay = t; else takePaymentText(t); });
 // files shared from another app (banking app, Downloads, email): statements, bills and photos all go through "Add statements",
 // which sends bills and photos on to the bill reader
 async function takeSharedFiles() {
@@ -3146,9 +3226,10 @@ async function takeSharedFiles() {
     if (!files.length) return toast("Nothing came through. Try sharing the file again.");
     const ok = files.filter(f => isPdfFile(f) || isImageFile(f) || /\.(csv|txt)$/i.test(f.name) || /csv|text\/plain|ms-excel/i.test(f.type));
     if (!ok.length) return toast("That kind of file can't be read. Share a PDF, CSV or photo.");
+    if (ok.every(isImageFile)) return handleBillFiles(ok);
     ui.imp = { step: 'pick' }; setTab('import'); handleImportFiles(ok);
   } catch (e) { toast("Couldn't open the shared file"); }
 }
-function afterOpen() { if (pendingShare) takeSharedFiles(); else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
+function afterOpen() { if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
 if (localStorage.getItem(ENC)) showLock();
 else { render(); afterOpen(); }

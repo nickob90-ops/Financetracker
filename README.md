@@ -43,6 +43,11 @@ To share with a partner, send them a backup file and they restore it on their ph
 
 A card can hold several balances, e.g. 0% deals that end on different dates. Edit the debt and open **Several balances on this card** to add each one (balance, rate, end date). Anything left over is at the card's standard rate. The payoff plan applies payments the way UK lenders do (highest rate first, then the deal that ends soonest), warns you before each deal ends, and assumes minimum payments rise to at least the interest plus 1% when a deal ends. If you've entered one card as several debts, the app offers to merge them. A **statement day** makes deal-end warnings exact for lenders that keep a deal running until the next statement, and the **last 4 digits** let card statements find the right card.
 
+## Logging payments from your bank's notifications
+
+- **Screenshot:** screenshot a payment notification and share it to Finances, or tap ＋ → details → 📸. The amount and shop are read on the phone and quick add opens filled in. A screenshot with several notifications gives you a list to tick.
+- **Automatic (no screenshot):** install the free **MacroDroid** app and allow it to read notifications. Add a macro: trigger *Notification received* from your bank's app with text containing £; action *Open website / URL* with this app's address followed by `#pay=[notification]` (Settings → "Log payments from Nationwide's notifications" has a button that copies the address). When a payment notification arrives, Finances opens with it filled in; tap Add. The text after `#` is never sent to any website.
+
 ## Adding from a backup
 
 **Settings → Add from a backup** adds accounts, debts, bills and income from a backup file without touching anything already on the phone, and skips anything that's already there. **Restore backup** still replaces everything.
