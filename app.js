@@ -3292,7 +3292,16 @@ function takeNativeShared() {
   handleSharedFiles(files);
 }
 window.ftNativeShared = () => takeNativeShared();
-window.ftNativeResume = () => { if (appLocked()) return; const n = takeNativeNotes(); if (n) { render(); toast(`📲 ${n} new payment${n > 1 ? 's' : ''} to check`); } else if ($('#sheet').hidden && ['home', 'more'].includes(ui.tab)) render(); };
+// coming back from the phone's file picker: don't redraw, or the chosen file is lost with the old file box
+let pickingAt = 0;
+document.addEventListener('click', e => { if (e.target.matches && e.target.matches('input[type=file]')) pickingAt = Date.now(); }, true);
+document.addEventListener('change', e => { if (e.target.type === 'file') pickingAt = 0; }, true);
+window.ftNativeResume = () => {
+  if (appLocked()) return;
+  const n = takeNativeNotes(), picking = Date.now() - pickingAt < 10 * 60e3;
+  if (n) { if (!picking) render(); toast(`📲 ${n} new payment${n > 1 ? 's' : ''} to check`); }
+  else if (!picking && $('#sheet').hidden && ui.tab === 'home') render();
+};
 window.ftNativeBack = () => {
   if (!$('#sheet').hidden) { closeSheet(); return true; }
   if (ui.tab !== 'home') { goBack(); return true; }
