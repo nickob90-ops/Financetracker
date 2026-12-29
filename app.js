@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 19;
+const APP_VERSION = 20;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -1886,8 +1886,8 @@ function matchDatePrefix(text) {
   return null;
 }
 const COLS = {
-  out: /paid out|money out|withdrawn|withdrawals?|debits?|payments? out|^out\b|spent/i,
-  in: /paid in|money in|deposits?|credits?|receipts|^in\b|received/i,
+  out: /paid out|money out|withdrawn|withdrawals?|debits?|payments? out|^(?:£\s*)?out\b|spent/i,
+  in: /paid in|money in|deposits?|credits?|receipts|^(?:£\s*)?in\b|received/i,
   bal: /balance/i,
   amt: /^amount|amount\s?\(|^value|^£$|transaction amount/i,
 };
@@ -1954,8 +1954,20 @@ async function parsePdfStatement(file, pagesIn) {
   let cols = null, curDate = null, prevBal = null, pending = null, last = null, lastIdx = -9, sawHeader = false;
   for (const rows of pages) {
     pending = null; last = null;
-    rows.forEach((r, idx) => {
+    let k = 0;
+    rows.forEach(r0 => {
+      // ignore anything right of the table, e.g. a box with the statement date, sort code and account number
+      let r = r0;
+      if (cols) {
+        const edge = Math.max(...Object.values(cols).map(c => c.r)) + 20, cells = r0.cells.filter(c => c.x <= edge);
+        if (cells.length !== r0.cells.length) { if (!cells.length) return; r = { ...r0, cells, text: cells.map(c => c.s).join(' ') }; }
+      }
+      const idx = ++k;
+      // lines under a card payment that aren't the shop: "GOOGLE ****1234", "Effective Date 08 Nov 2026"
+      if (last && /^(?:(?:GOOGLE|APPLE|SAMSUNG|FITBIT|GARMIN)(?:\s+PAY)?\s*\*{2,}\d{4}|Effective Date\b.*|[\d.,]+\s?[A-Z]{3} at [\d.,]+)$/i.test(r.text.trim())) { lastIdx = idx; return; }
       const T = r.text;
+      // interest-rate notes ("34.049% per year") aren't transactions
+      if (/\d%\s*(?:per (?:year|annum|month)|p\.?a\.?\b|AER|EAR|APR)/i.test(r0.text)) return;
       if (/\bdate\b/i.test(T) && r.cells.some(c => COLS.bal.test(c.s) || COLS.out.test(c.s) || COLS.amt.test(c.s) || COLS.in.test(c.s)) && r.cells.length >= 3) {
         cols = {};
         for (const c of r.cells) for (const k of ['out', 'in', 'bal', 'amt']) if (!cols[k] && COLS[k].test(c.s)) cols[k] = { l: c.x, r: c.x + c.w };
@@ -1997,6 +2009,7 @@ async function parsePdfStatement(file, pagesIn) {
         else if (isCard) value = amt.v;
         else value = /\b(BGC|CREDIT|SALARY|WAGES|REFUND|FROM|FPI|TRANSFER IN|PAYMENT RECEIVED|DEPOSIT|INTEREST PAID|HMRC|DWP)\b/i.test(desc || pending || '') ? -amt.v : amt.v;
       } else if (bal != null && prevBal != null) value = r2(prevBal - bal) * (isCard ? -1 : 1);
+      if (outAmt == null && inAmt == null && amt == null && bal != null && (!desc || /^\d{4}$/.test(desc))) { prevBal = bal; return; }
       if (bal != null) prevBal = bal;
       if (value == null || !r2(value)) { pending = null; return; }
       const generic = /^(contactless( payment)?|card payment|visa (purchase|payment)|debit card( payment)?|payment|purchase|pos|google pay|apple pay)$/i;
@@ -2100,14 +2113,31 @@ function rawImportRows() {
   }
   return out;
 }
+// an earlier import into this account that covers the same dates (e.g. the same statement, read less well before)
+function earlierCopy(account, rows) {
+  if (!rows.length) return null;
+  const lo = addDaysISO(rows.reduce((m, r) => r.date < m ? r.date : m, rows[0].date), -3), hi = addDaysISO(rows.reduce((m, r) => r.date > m ? r.date : m, rows[0].date), 3);
+  let best = null;
+  for (const m of state.imports || []) {
+    if (m.accountId !== account) continue;
+    const tx = state.txns.filter(t => t.batch === m.id); if (tx.length < 3) continue;
+    const inside = tx.filter(t => t.date >= lo && t.date <= hi).length;
+    if (inside / tx.length >= 0.8 && tx.length >= rows.length * 0.5 && (!best || inside > best.inside)) best = { id: m.id, file: m.file, date: m.date, n: tx.length, inside };
+  }
+  return best;
+}
 function importRows() {
   const { account } = ui.imp;
   const isCard = isDebtId(account);
-  const existing = new Set(state.txns.map(t => t.key).filter(Boolean));
-  const manual = state.txns.filter(t => t.source === 'manual' && (t.account === account || t.toAccount === account));
+  const forKey = `${account}|${ui.imp.fileName}|${ui.imp.src}`;
+  if (ui.imp.prevFor !== forKey) { ui.imp.prevFor = forKey; ui.imp.prev = earlierCopy(account, rawImportRows()); ui.imp.replacePrev = !!ui.imp.prev; }
+  const skip = ui.imp.prev && ui.imp.replacePrev ? ui.imp.prev.id : null;
+  const pool = skip ? state.txns.filter(t => t.batch !== skip) : state.txns;
+  const existing = new Set(pool.map(t => t.key).filter(Boolean));
+  const manual = pool.filter(t => t.source === 'manual' && (t.account === account || t.toAccount === account));
   const usedManual = new Set();
   const imported = {};
-  for (const t of state.txns) if (t.source === 'import' && t.account === account) { const k = `${t.date}|${t.amount.toFixed(2)}`; imported[k] = (imported[k] || 0) + 1; }
+  for (const t of pool) if (t.source === 'import' && t.account === account) { const k = `${t.date}|${t.amount.toFixed(2)}`; imported[k] = (imported[k] || 0) + 1; }
   const seen = {}, out = [];
   for (const { date, amount: amt, desc } of rawImportRows()) {
     const base = `${account}|${date}|${amt.toFixed(2)}|${desc.toUpperCase().replace(/\s+/g, ' ').slice(0, 40)}`;
@@ -2205,6 +2235,7 @@ function viewImport() {
       <p class="small"><b>${fresh.length - lik}</b> new transaction${fresh.length - lik === 1 ? '' : 's'}${dups + lik ? `, <span class="muted">${dups + lik} already imported (skipped)</span>` : ''}.</p>
       ${man ? `<p class="small muted">${man} look like things you already added by hand, so they're unticked. Tick them if they're different.</p>` : ''}
       <p class="small muted">Spending: ${money(spendT)} · Interest & fees: <span class="${intT ? 'bad' : ''}">${money(intT)}</span> · In “Other”: ${inc.filter(r => r.catId === 'other').length}</p>
+      ${imp.prev ? `<label class="check"><input type="checkbox" data-change="imp-replace" ${imp.replacePrev ? 'checked' : ''}><span>Replace the earlier copy of this statement (${imp.prev.n} transactions${imp.prev.file ? ` from ${esc(imp.prev.file)}` : ''}, added ${fmtDay(imp.prev.date)}). Recommended: this copy is read with today's improvements, and nothing is counted twice.</span></label>` : ''}
       ${summary}
       <p class="tiny muted">Change a category and similar ones change too, and it'll remember for next time.</p>
       <button class="btn primary block" data-act="imp-commit">Import ${inc.length}</button></div>
@@ -2241,11 +2272,24 @@ function assignImportAccount() {
   render(); window.scrollTo(0, 0);
 }
 function commitImport() {
-  const imp = ui.imp, inc = imp.rows.filter(r => r.include && !state.txns.some(t => t.key === r.key));
+  const imp = ui.imp;
+  let kept = [];
+  if (imp.prev && imp.replacePrev) {
+    kept = state.txns.filter(t => t.batch === imp.prev.id);
+    state.txns = state.txns.filter(t => t.batch !== imp.prev.id);
+    state.imports = state.imports.filter(m => m.id !== imp.prev.id);
+  }
+  const inc = imp.rows.filter(r => r.include && !state.txns.some(t => t.key === r.key));
+  // where the old copy had a note or a category you chose, carry it over to the same payment
+  const chosen = t => t.catId !== categorise(t.desc || '', t.amount < 0, isDebtId(t.account), Math.abs(t.amount));
+  for (const r of inc) {
+    const o = kept.find(t => Math.abs(t.amount - r.amount) < 0.005 && Math.abs(daysBetween(t.date, r.date)) <= 12 && (t.note || chosen(t)));
+    if (o) { if (o.note) r.note = o.note; if (chosen(o)) r.catId = o.catId; kept = kept.filter(x => x !== o); }
+  }
   const debt = state.debts.find(d => d.id === imp.account), account = acct(imp.account), meta = imp.pdf ? imp.pdf.meta : null;
   const now = Date.now();
   const batch = uid();
-  for (const r of inc) state.txns.push({ id: uid(), date: r.date, amount: r.amount, catId: r.catId, desc: r.desc, note: '', source: 'import', account: imp.account, key: r.key, created: now, batch });
+  for (const r of inc) state.txns.push({ id: uid(), date: r.date, amount: r.amount, catId: r.catId, desc: r.desc, note: r.note || '', source: 'import', account: imp.account, key: r.key, created: now, batch });
   if (inc.length) state.imports.push({ id: batch, date: todayISO(), file: imp.fileName || 'Statement', accountId: imp.account, n: inc.length });
   const intT = r2(sum(inc.filter(r => r.catId === 'interest'), r => r.amount));
   if (account) {
@@ -3188,6 +3232,7 @@ const changes = {
   'start-day': el => { state.settings.monthStartDay = Number(el.value); save(); render(); },
   'imp-acc-sel': el => { $('#newAccFields').classList.toggle('hidden', el.value !== 'new-account'); $('#newCardFields').classList.toggle('hidden', el.value !== 'new-card'); },
   'imp-map': el => { ui.imp.map[el.dataset.k] = Number(el.value); render(); },
+  'imp-replace': el => { ui.imp.replacePrev = el.checked; render(); },
   'imp-sign': el => { ui.imp.outPositive = el.value === '1'; render(); },
   'imp-inc': el => { ui.imp.rows[+el.dataset.i].include = el.checked; rerenderKeepScroll(); },
   'imp-cat': el => {
