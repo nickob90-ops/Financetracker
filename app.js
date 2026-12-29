@@ -12,6 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
+const APP_VERSION = 18;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -1017,7 +1018,8 @@ function viewMore() {
   ${NATIVE ? '' : `<div class="card"><h2>Install on your phone</h2>
     ${deferredInstall ? '<button class="btn primary block" data-act="install">Install Finance Tracker</button>' : '<p class="small muted" style="margin:0">In Chrome, tap the ⋮ menu → <b>Add to Home screen</b> → <b>Install</b>. It then opens like a normal app and works offline. Long-press the icon for a quick “Add spend” shortcut.</p>'}</div>`}
   <div class="card"><h2>Privacy</h2><p class="small muted" style="margin:0">No accounts, no servers, no tracking. Statements are read on the phone and never uploaded anywhere.</p></div>
-  <button class="btn danger block" data-act="reset">Erase all data</button>`;
+  <button class="btn danger block" data-act="reset">Erase all data</button>
+  <p class="tiny muted" style="text-align:center">Version ${APP_VERSION}${NATIVE ? ` · Android app ${(() => { try { return FT_native.version(); } catch (e) { return '?'; } })()}` : ''}</p>`;
 }
 
 function viewRules() {
@@ -2996,8 +2998,8 @@ const actions = {
   'sug-add': el => billForm(null, null, detectRecurring()[+el.dataset.i]),
   'sug-dismiss': el => { state.settings.dismissed = [...(state.settings.dismissed || []), el.dataset.key]; save(); rerenderKeepScroll(); },
   export: exportData,
-  restore: () => { ui.restorePick = 'replace'; $('#restoreFile').click(); },
-  'merge-backup': () => { ui.restorePick = 'merge'; $('#restoreFile').click(); },
+  restore: () => pickBackup('replace'),
+  'merge-backup': () => pickBackup('merge'),
   'merge-backup-go': () => applyMergeBackup(),
   'close-sheet': () => closeSheet(),
   'merge-split': el => {
@@ -3243,10 +3245,20 @@ async function takeSharedFiles() {
 }
 function handleSharedFiles(files) {
   if (!files.length) return toast("Nothing came through. Try sharing the file again.");
+  const json = files.find(f => /\.json$/i.test(f.name) || /json/i.test(f.type));
+  if (json) return restoreData(json, state.txns.length ? 'merge' : 'replace');
   const ok = files.filter(f => isPdfFile(f) || isImageFile(f) || /\.(csv|txt)$/i.test(f.name) || /csv|text\/plain|ms-excel/i.test(f.type));
   if (!ok.length) return toast("That kind of file can't be read. Share a PDF, CSV or photo.");
   if (ok.every(isImageFile)) return handleBillFiles(ok);
   ui.imp = { step: 'pick' }; setTab('import'); handleImportFiles(ok);
+}
+
+// a file box of its own, so redrawing the screen while the phone's picker is open can't lose the file
+function pickBackup(mode) {
+  const inp = document.createElement('input');
+  inp.type = 'file'; inp.accept = '.json,application/json'; inp.style.display = 'none';
+  inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; inp.remove(); if (f) restoreData(f, mode); });
+  document.body.appendChild(inp); inp.click();
 }
 
 /* ---------- inside the Android app: notifications, shared files, back button ---------- */
