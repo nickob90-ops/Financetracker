@@ -62,6 +62,17 @@ A card can hold several balances, e.g. 0% deals that end on different dates. Edi
 4. Go to **Settings → Pages**. Under "Branch" choose `main` and `/ (root)`, then **Save**.
 5. Wait a minute or two. Your app is at `https://YOUR-USERNAME.github.io/Financetracker/` (the capital F matters).
 
+## The Android app (optional) — logs Nationwide payments by itself
+
+The `android/` folder builds a small Android app (APK) that shows this same web app and adds one thing a web page can't do: it reads **Nationwide's payment notifications** in the background, silently, and keeps them for the app. Next time you open Finances they're under **Needs you → payments to check**. No MacroDroid needed.
+
+- It only keeps notifications from the Nationwide app that mention £. Everything else is ignored, and nothing leaves the phone.
+- Nationwide's notifications can be set to **Silent** (Settings → Apps → Nationwide → Notifications → Sound and vibration off) and it still works. Only turning notifications off completely stops it.
+- Install: download `finances.apk`, open it, and allow installing from that app when Android asks. Then **Settings → Nationwide payment notifications → Turn on notification access**.
+- Its data is kept separately from Chrome: **save a backup in the Chrome version first**, then **Settings → Restore backup** in the app.
+- The screens still come from the GitHub Pages site, so updates arrive the same way. Only changes to the notification part need a new APK.
+- Build: `android/build.sh` (needs a JDK and the Android SDK's platform 35 and build-tools 35). Keep the signing key safe and **out of this repo**: Android only accepts updates signed with the same key.
+
 ## Install it on your Android phone
 
 1. Open that link in **Chrome** on the phone.

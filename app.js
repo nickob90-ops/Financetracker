@@ -10,6 +10,8 @@ const KEY = 'ledger.v1';
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// true inside the Finances Android app, which adds phone features (notifications, saving files)
+const NATIVE = !!window.FT_native;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -98,7 +100,7 @@ function migrate(s) {
   s.categories = Array.isArray(s.categories) && s.categories.length ? s.categories : d.categories;
   for (const c of d.categories) if (SYSTEM_CATS.includes(c.id) && !s.categories.find(x => x.id === c.id)) s.categories.push(c);
   s.txns = s.txns || []; s.debts = s.debts || []; s.rules = s.rules || [];
-  s.bills = s.bills || []; s.incomes = s.incomes || []; s.imports = s.imports || []; s.pots = s.pots || [];
+  s.bills = s.bills || []; s.incomes = s.incomes || []; s.inbox = s.inbox || []; s.imports = s.imports || []; s.pots = s.pots || [];
   const tr = s.categories.find(c => c.id === 'transfer'); if (tr && tr.name === 'Transfers (ignored)') tr.name = 'Moving money';
   if (!Array.isArray(s.accounts) || !s.accounts.length) s.accounts = d.accounts;
   for (const db of s.debts) db.log = db.log || [];
@@ -491,7 +493,11 @@ function viewHome() {
   const spent = sumKind(tx, 'spend'), budget = totalBudget();
   let out = '';
   const empty = !state.txns.length && !state.debts.length && !state.bills.length && !state.incomes.length && !state.accounts.some(a => a.anchor);
-  if (empty) return setupCard(true) + `<div class="card"><h2>Then, day to day</h2><p class="small muted" style="margin:0">Tap the <b>+</b> at the bottom whenever you spend something, or share new statements to the app every week or month.</p></div>`;
+  if (empty) {
+    const nat = needsYou().filter(n => n.act === 'inbox' || n.act === 'native-access');
+    const natHTML = nat.length ? `<div class="card"><h2>Needs you</h2><ul class="list needs">${nat.map(n => `<li data-act="${n.act}"><span class="emoji">${n.icon}</span><div class="grow small">${n.html}</div><span class="muted">›</span></li>`).join('')}</ul></div>` : '';
+    return natHTML + setupCard(true) + `<div class="card"><h2>Then, day to day</h2><p class="small muted" style="margin:0">Tap the <b>+</b> at the bottom whenever you spend something, or share new statements to the app every week or month.</p></div>`;
+  }
 
   // 1. The one number that matters
   const sts = safeToSpend();
@@ -614,6 +620,8 @@ function needsYou() {
   if (other >= 3) out.push({ icon: '🏷️', html: `<b>${other}</b> transactions are in “Other”. Sort them so your spending makes sense.`, act: 'fix-other' });
   const dis = new Set(state.settings.dismissed || []);
   for (const b of state.bills) { const r = priceRise(b); if (r && !dis.has(riseKey(b, r))) out.push({ icon: '📈', html: `<b>${esc(b.name)}</b> went up to ${money(r.to)}, from ${money(r.from)} (+${r.pct}%). ${['water', 'council'].includes(billType(b)) ? 'Worth checking why.' : 'Worth shopping around.'}`, act: 'bill-form', id: b.id }); }
+  if (state.inbox && state.inbox.length) out.unshift({ icon: '📲', html: `<b>${state.inbox.length}</b> payment${state.inbox.length > 1 ? 's' : ''} from Nationwide's notifications to check and add.`, act: 'inbox' });
+  if (NATIVE && !nativeAccess() && !(state.settings.dismissed || []).includes('native-access')) out.unshift({ icon: '🔔', html: `Let Finances read <b>Nationwide's payment notifications</b>, so payments are logged for you.`, act: 'native-access' });
   for (const g of splitGroups()) out.push({ icon: '🧩', html: `<b>${esc(splitBase(g[0]))}</b> is entered as ${g.length} separate debts. Merge them into one card with ${g.length} balances?`, act: 'merge-split', id: g.map(d => d.id).join(',') });
   for (const { d, x } of dealsEnding(45)) out.push({ icon: '⏰', html: `<b>${money(x.bal, true)}</b> at ${x.promo}% on <b>${esc(d.name)}</b> ends ${dealEndText(d, x)}, then ${x.after}%. Clear it or move it before then.`, act: 'debt-detail', id: d.id });
   for (const d of debtsWithoutPayment()) out.push({ icon: '💳', html: `How much do you pay on <b>${esc(d.name)}</b> each month? Without it, the app can't work out when it'll be paid off.`, act: 'debt-form', id: d.id });
@@ -986,7 +994,7 @@ function viewMore() {
     <button class="btn primary block" data-act="go-import">＋ Add statements</button>
     <button class="btn block" style="margin-top:8px" data-act="tab" data-tab="rules">Category rules (${state.rules.length})</button></div>
     ${state.settings.setupHidden && setupSteps().some(x => !x.done && !x.skipped) ? '<button class="btn block" style="margin-bottom:14px" data-act="setup-show">Show the setup checklist on Home</button>' : ''}
-  <div class="card"><h2>Log payments from Nationwide's notifications</h2>
+  ${NATIVE ? nativeNotifyCard() : `<div class="card"><h2>Log payments from Nationwide's notifications</h2>
     <p class="small muted" style="margin-top:0"><b>Quick way:</b> screenshot the notification, then share it to Finances (or tap ＋ → details → 📸). It fills in the amount and the shop for you.</p>
     <details><summary class="small"><b>Automatic way</b> (free MacroDroid app, about 5 minutes)</summary>
       <ol class="small" style="padding-left:18px">
@@ -997,7 +1005,7 @@ function viewMore() {
       </ol>
       <button class="btn block" data-act="copy-pay-link">Copy the link</button>
       <p class="tiny muted">The notification text goes from MacroDroid straight into this app on your phone. The part after # is never sent to any website. If the app is locked, it asks for your passcode first.</p>
-    </details></div>
+    </details></div>`}
   <div class="card"><h2>Passcode</h2><p class="small muted" style="margin-top:0">${cryptoKey ? '🔒 On. Your data is encrypted and needs your passcode to open.' : 'Off. Anyone who can open your phone can open the app.'}</p>
     <button class="btn block ${cryptoKey ? '' : 'primary'}" data-act="security">${cryptoKey ? 'Passcode settings' : 'Set a passcode'}</button></div>
   <div class="card"><h2>Backup</h2><p class="small muted" style="margin-top:0">Your data lives only on this phone. If you clear Chrome's data or lose the phone, it's gone, so save a backup now and then (e.g. to Google Drive).</p>
@@ -1006,8 +1014,8 @@ function viewMore() {
     <p class="tiny muted" style="margin-bottom:0">Restore replaces everything on this phone. "Add from a backup" only adds the accounts, debts, bills and income that aren't here yet.</p>
     <p class="tiny muted">${state.settings.lastBackup ? 'Last backup: ' + fmtDay(state.settings.lastBackup) : 'No backup yet.'} · ${state.txns.length} transactions, ${state.accounts.length} accounts, ${state.bills.length} bills, ${state.debts.length} cards & loans</p>
     <input type="file" id="restoreFile" accept=".json,application/json" hidden></div>
-  <div class="card"><h2>Install on your phone</h2>
-    ${deferredInstall ? '<button class="btn primary block" data-act="install">Install Finance Tracker</button>' : '<p class="small muted" style="margin:0">In Chrome, tap the ⋮ menu → <b>Add to Home screen</b> → <b>Install</b>. It then opens like a normal app and works offline. Long-press the icon for a quick “Add spend” shortcut.</p>'}</div>
+  ${NATIVE ? '' : `<div class="card"><h2>Install on your phone</h2>
+    ${deferredInstall ? '<button class="btn primary block" data-act="install">Install Finance Tracker</button>' : '<p class="small muted" style="margin:0">In Chrome, tap the ⋮ menu → <b>Add to Home screen</b> → <b>Install</b>. It then opens like a normal app and works offline. Long-press the icon for a quick “Add spend” shortcut.</p>'}</div>`}
   <div class="card"><h2>Privacy</h2><p class="small muted" style="margin:0">No accounts, no servers, no tracking. Statements are read on the phone and never uploaded anywhere.</p></div>
   <button class="btn danger block" data-act="reset">Erase all data</button>`;
 }
@@ -1127,27 +1135,31 @@ function parsePaymentNotes(text) {
 }
 // turn found payments into quick-add (one) or a short list (several)
 function paymentsFlow(list, from) {
-  const today = todayISO();
+  const today = todayISO(), fromInbox = list.some(p => p.inboxId);
   const items = list.map(p => {
     const note = p.payee ? (prettyDesc(p.payee) || p.payee) : '';
     let catId = p.isIn ? categorise(p.payee, true, false) : categorise(p.payee, false, false, p.amount);
     const bill = !p.isIn && p.payee && state.bills.find(b => b.match && hasWords(p.payee, b.match));
     if (bill && !bill.toAccount) catId = bill.catId || 'bills';
     if (!p.isIn && catId === 'other' && note) { const prev = [...state.txns].reverse().find(t => t.note && normName(t.note) === normName(note)); if (prev) catId = prev.catId; }
-    const dup = state.txns.some(t => t.date === today && Math.abs(Math.abs(t.amount) - p.amount) < 0.005 && (!note || normName(t.note || t.desc || '') === normName(note)));
-    return { ...p, note, catId, dup, date: today };
+    const day = p.date || today;
+    const dup = state.txns.some(t => Math.abs(daysBetween(t.date, day)) <= (p.inboxId ? 4 : 0) && Math.abs(Math.abs(t.amount) - p.amount) < 0.005 && (p.inboxId || !note || normName(t.note || t.desc || '') === normName(note)));
+    return { ...p, note, catId, dup, date: day };
   });
-  if (items.length === 1) { const x = items[0]; if (x.dup) toast(`You've already added ${money(x.amount)}${x.note ? ' · ' + x.note : ''} today`); return quickAdd({ amount: x.amount, note: x.note, catId: x.catId, isIn: x.isIn, date: x.date, from }); }
+  if (items.length === 1 && !fromInbox) { const x = items[0]; if (x.dup) toast(`You've already added ${money(x.amount)}${x.note ? ' · ' + x.note : ''} today`); return quickAdd({ amount: x.amount, note: x.note, catId: x.catId, isIn: x.isIn, date: x.date, from }); }
   ui.pays = items;
-  openSheet(`<h2>Payments in ${esc(from || 'your screenshot')}</h2><p class="small muted" style="margin-top:0">Untick any you don't want, check the categories, then add them.</p>
-    ${items.map((x, i) => `<div class="card" style="margin:0 0 8px;padding:10px 12px"><label class="check" style="margin:0"><input type="checkbox" class="payInc" data-i="${i}" ${x.dup ? '' : 'checked'}><span><b class="num ${x.isIn ? 'good' : ''}">${x.isIn ? '+' : ''}${money(x.amount)}</b> ${esc(x.note || 'Unknown')}${x.dup ? ' <span class="tiny muted">· looks already added</span>' : ''}</span></label>
+  openSheet(`<h2>${fromInbox ? 'Payments to check' : `Payments in ${esc(from || 'your screenshot')}`}</h2><p class="small muted" style="margin-top:0">${fromInbox ? `From ${esc(from)}. Untick any you don't want (they're cleared), check the categories, then add them.` : "Untick any you don't want, check the categories, then add them."}</p>
+    ${items.map((x, i) => `<div class="card" style="margin:0 0 8px;padding:10px 12px"><label class="check" style="margin:0"><input type="checkbox" class="payInc" data-i="${i}" ${x.dup ? '' : 'checked'}><span><b class="num ${x.isIn ? 'good' : ''}">${x.isIn ? '+' : ''}${money(x.amount)}</b> ${esc(x.note || 'Unknown')}${fromInbox ? ` <span class="tiny muted">· ${fmtDay(x.date)}</span>` : ''}${x.dup ? ' <span class="tiny muted">· looks already added</span>' : ''}</span></label>
       <select class="payCat" data-i="${i}" style="margin-top:6px">${catOptions(x.catId)}</select></div>`).join('')}
     <label class="field"><span>Paid from</span><select id="payAcc">${accountOptions(defaultAccountId(), { cards: true })}</select></label>
-    <button class="btn primary block" data-act="pays-save">Add these</button>`);
+    <button class="btn primary block" data-act="pays-save">Add these</button>
+    ${fromInbox ? '<button class="btn block" data-act="close-sheet">Later</button>' : ''}`);
 }
 function savePays() {
   const items = ui.pays || [], acc = $('#payAcc').value; let n = 0;
   for (const el of $$('.payInc')) if (el.checked) { const x = items[+el.dataset.i], c = $(`.payCat[data-i="${el.dataset.i}"]`).value; state.txns.push({ id: uid(), source: 'manual', created: Date.now(), date: x.date, amount: x.isIn ? -x.amount : x.amount, catId: c, note: x.note, account: acc }); n++; }
+  const done = new Set(items.map(x => x.inboxId).filter(Boolean));
+  if (done.size) state.inbox = (state.inbox || []).filter(x => !done.has(x.id));
   ui.pays = null; save(); closeSheet(); render(); toast(n ? `Added ${n} payment${n > 1 ? 's' : ''} ✓` : 'Nothing added');
 }
 function takePaymentText(text) {
@@ -2798,6 +2810,7 @@ function saveBill(id) {
 /* ---------- backup ---------- */
 async function exportData() {
   const content = cryptoKey ? JSON.stringify(await encryptText(JSON.stringify(state), cryptoKey, encSalt)) : JSON.stringify(state, null, 1);
+  if (NATIVE) { FT_native.saveFile(`finance-tracker-backup-${todayISO()}.json`, 'application/json', content); state.settings.lastBackup = todayISO(); save(); render(); return; }
   const blob = new Blob([content], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `finance-tracker-backup-${todayISO()}.json`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -2892,6 +2905,8 @@ const actions = {
   'qa-details': () => { $('#qaMore').classList.toggle('hidden'); },
   'qa-save': qaSave,
   'pays-save': savePays,
+  inbox: () => inboxFlow(),
+  'native-access': () => { try { FT_native.openAccess(); } catch (e) { toast('Open Settings → Notifications → Device & app notifications'); } },
   'copy-pay-link': async () => { const link = `${location.origin}${location.pathname}#pay=`; try { await navigator.clipboard.writeText(link); toast('Link copied ✓'); } catch (e) { prompt('Copy this link:', link); } },
   'safe-why': safeWhySheet,
   'why-low': el => whyLowSheet(el.dataset.id),
@@ -3223,13 +3238,74 @@ async function takeSharedFiles() {
   try {
     const cache = await caches.open('finance-tracker-shared'), files = [];
     for (const k of await cache.keys()) { const r = await cache.match(k); const b = await r.blob(); files.push(new File([b], decodeURIComponent(r.headers.get('x-name') || 'shared'), { type: r.headers.get('content-type') || b.type })); await cache.delete(k); }
-    if (!files.length) return toast("Nothing came through. Try sharing the file again.");
-    const ok = files.filter(f => isPdfFile(f) || isImageFile(f) || /\.(csv|txt)$/i.test(f.name) || /csv|text\/plain|ms-excel/i.test(f.type));
-    if (!ok.length) return toast("That kind of file can't be read. Share a PDF, CSV or photo.");
-    if (ok.every(isImageFile)) return handleBillFiles(ok);
-    ui.imp = { step: 'pick' }; setTab('import'); handleImportFiles(ok);
+    handleSharedFiles(files);
   } catch (e) { toast("Couldn't open the shared file"); }
 }
-function afterOpen() { if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
+function handleSharedFiles(files) {
+  if (!files.length) return toast("Nothing came through. Try sharing the file again.");
+  const ok = files.filter(f => isPdfFile(f) || isImageFile(f) || /\.(csv|txt)$/i.test(f.name) || /csv|text\/plain|ms-excel/i.test(f.type));
+  if (!ok.length) return toast("That kind of file can't be read. Share a PDF, CSV or photo.");
+  if (ok.every(isImageFile)) return handleBillFiles(ok);
+  ui.imp = { step: 'pick' }; setTab('import'); handleImportFiles(ok);
+}
+
+/* ---------- inside the Android app: notifications, shared files, back button ---------- */
+function nativeAccess() { try { return !!FT_native.hasAccess(); } catch (e) { return false; } }
+const appLocked = () => !!localStorage.getItem(ENC) && !cryptoKey;
+// payments the Android app saved from Nationwide's notifications, waiting to be checked
+function takeNativeNotes() {
+  if (!NATIVE || appLocked()) return 0;
+  let notes = [];
+  try { notes = JSON.parse(FT_native.peekNotes() || '[]'); } catch (e) { return 0; }
+  if (!notes.length) return 0;
+  state.inbox = state.inbox || [];
+  const have = new Set(state.inbox.map(x => x.id)), seen = new Set(state.settings.inboxSeen || []);
+  let n = 0;
+  for (const note of notes) {
+    if (seen.has(note.id) || have.has(note.id)) continue;
+    const date = iso(new Date(Number(note.t) || Date.now()));
+    parsePaymentNotes(note.text).forEach((p, k) => { state.inbox.push({ id: k ? `${note.id}#${k}` : note.id, date, amount: p.amount, payee: p.payee, isIn: p.isIn }); n++; });
+    seen.add(note.id);
+  }
+  state.settings.inboxSeen = [...seen].slice(-500);
+  save();
+  try { FT_native.ackNotes(JSON.stringify(notes.map(x => x.id))); } catch (e) { /* ignore */ }
+  return n;
+}
+function inboxFlow() {
+  const list = state.inbox || []; if (!list.length) return toast('Nothing waiting');
+  paymentsFlow(list.map(x => ({ ...x, inboxId: x.id })), "Nationwide's notifications");
+}
+function takeNativeShared() {
+  if (!NATIVE || appLocked()) return;
+  let n = 0; try { n = FT_native.sharedCount(); } catch (e) { return; }
+  if (!n) return;
+  const files = [];
+  for (let i = 0; i < n; i++) {
+    try {
+      const o = JSON.parse(FT_native.sharedFile(i)), bin = atob(o.b64), bytes = new Uint8Array(bin.length);
+      for (let k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+      files.push(new File([bytes], o.name || 'shared', { type: o.type || '' }));
+    } catch (e) { /* skip */ }
+  }
+  FT_native.clearShared();
+  handleSharedFiles(files);
+}
+window.ftNativeShared = () => takeNativeShared();
+window.ftNativeResume = () => { if (appLocked()) return; const n = takeNativeNotes(); if (n) { render(); toast(`📲 ${n} new payment${n > 1 ? 's' : ''} to check`); } else if ($('#sheet').hidden && ['home', 'more'].includes(ui.tab)) render(); };
+window.ftNativeBack = () => {
+  if (!$('#sheet').hidden) { closeSheet(); return true; }
+  if (ui.tab !== 'home') { goBack(); return true; }
+  return false;
+};
+function nativeNotifyCard() {
+  const on = nativeAccess();
+  return `<div class="card"><h2>Nationwide payment notifications</h2>
+    <p class="small" style="margin-top:0">${on ? '✅ <b>On.</b> When Nationwide sends a payment notification, Finances saves it quietly. Next time you open the app, it’s waiting under “Needs you” to check and add.' : '⚪ <b>Off.</b> Let Finances read notifications and it will log Nationwide’s payment notifications for you, silently.'}</p>
+    <button class="btn block ${on ? '' : 'primary'}" data-act="native-access">${on ? 'Notification access settings' : 'Turn on notification access'}</button>
+    <p class="tiny muted">Android warns that this lets the app read all notifications. Finances only keeps ones from the Nationwide app that mention £, and they never leave your phone. Nationwide's notifications can be set to Silent and this still works.</p>
+    ${(state.inbox || []).length ? `<button class="btn block" style="margin-top:8px" data-act="inbox">Check ${state.inbox.length} waiting payment${state.inbox.length > 1 ? 's' : ''}</button>` : ''}</div>`;
+}
+function afterOpen() { if (NATIVE) { if (takeNativeNotes()) render(); takeNativeShared(); } if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
 if (localStorage.getItem(ENC)) showLock();
 else { render(); afterOpen(); }
