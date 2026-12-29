@@ -305,3 +305,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
 .subs li { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-top: 1px dashed var(--line); }
 .subs li:first-child { border-top: 0; }
 .part-row .field { margin-bottom: 12px; }
+.qa-type { width: 100%; margin: 2px 0 4px; font-size: 1rem; }
+.qa-match { min-height: 0; margin: 0 2px 4px; }
+.qa-match:empty { display: none; }
+.qa-match .check { margin: 6px 0 0; }

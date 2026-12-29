@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 18;
+const APP_VERSION = 19;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -69,11 +69,11 @@ const BUILTIN_RULES = [
   [/UBER ?\*?EATS|DELIVEROO|JUST ?EAT|MCDONALD|GREGGS|COSTA|STARBUCKS|\bPRET\b|\bKFC\b|NANDO|BURGER KING|SUBWAY|DOMINO|PIZZA|WETHERSPOON|\bCAFE\b|COFFEE|RESTAURANT|\bLEON\b|TACO BELL|FIVE GUYS|WAGAMAMA|TOOGOODTOGO|CHIPPY|KEBAB/, 'eating'],
   [/NETFLIX|SPOTIFY|DISNEY|AMAZON PRIME|PRIME VIDEO|APPLE\.COM|ITUNES|YOUTUBE|GOOGLE ?(PLAY|ONE|STORAGE)|NOW ?TV|PLAYSTATION|XBOX|AUDIBLE|PATREON|OPENAI|CHATGPT|ANTHROPIC|CLAUDE\.AI|PUREGYM|THE GYM|GYM ?GROUP|DAZN|PARAMOUNT|CRUNCHYROLL/, 'subs'],
   [/\bTFL\b|TRAINLINE|NATIONAL RAIL|\bLNER\b|AVANTI|NORTHERN TRAINS|\bGWR\b|STAGECOACH|ARRIVA|FIRST BUS|\bUBER\b|\bBOLT\b|ADDISON LEE|PARKING|RINGGO|PAYBYPHONE|JUSTPARK|MERSEYRAIL|SCOTRAIL|TRANSPORT FOR/, 'transport'],
-  [/\bSHELL\b|\bBP\b|\bESSO\b|TEXACO|\bGULF\b|JET PETROL|PETROL|HALFORDS|KWIK ?FIT|\bDVLA\b|\bMOT\b|CAR WASH|EV CHARG|PODPOINT|INSTAVOLT/, 'fuel'],
+  [/\bSHELL\b|\bBP\b|\bESSO\b|TEXACO|\bGULF\b|JET PETROL|PETROL|\bFUEL\b|FILLING STATION|SERVICE STATION|\bMFG\b|\bEG ON THE MOVE\b|HALFORDS|KWIK ?FIT|\bDVLA\b|\bMOT\b|CAR WASH|EV CHARG|PODPOINT|INSTAVOLT/, 'fuel'],
   [/MORTGAGE|\bRENT\b|LETTINGS?\b|ESTATE AGENT|HOUSING\b/, 'housing'],
-  [/BRITISH GAS|OCTOPUS|\bEDF\b|E\.ON|\bEON\b|\bOVO\b|SCOTTISH ?POWER|\bBULB\b|WATER|COUNCIL TAX|COUNCIL|VODAFONE|\bEE\b|\bO2\b|\bTHREE\b|GIFFGAFF|\bSKY\b|VIRGIN MEDIA|\bBT\b|TALKTALK|PLUSNET|TV LICEN|INSURANCE|AVIVA|ADMIRAL|DIRECT LINE|HASTINGS|LV=|\bLV LIFE\b|LIFE (?:INSURANCE|ASSURANCE|COVER)|LEGAL (?:&|AND) GENERAL|\b[A-Z]{1,4}DC\b|\bMBC\b|CHURCHILL|VOXI|LEBARA|LYCA|\bID MOBILE\b|COMMUNITY FIBRE|HYPEROPTIC/, 'bills'],
+  [/BRITISH GAS|OCTOPUS|\bEDF\b|E\.ON|\bEON\b|\bOVO\b|SCOTTISH ?POWER|\bBULB\b|WATER|COUNCIL TAX|COUNCIL|VODAFONE|\bEE\b|\bO2\b|\bTHREE\b|GIFFGAFF|\bSKY\b|VIRGIN MEDIA|\bBT\b|TALKTALK|PLUSNET|TV LICEN|INSURANCE|\bINSURE\b|BIKESURE|ADRIAN FLUX|BENNETTS|CARROLE NASH|DEVITT|SWINTON|\bESURE\b|MORE ?TH>?AN|\bAXA\b|ZURICH|\bSAGA\b|PARISH C|AVIVA|ADMIRAL|DIRECT LINE|HASTINGS|LV=|\bLV LIFE\b|LIFE (?:INSURANCE|ASSURANCE|COVER)|LEGAL (?:&|AND) GENERAL|\b[A-Z]{1,4}DC\b|\bMBC\b|CHURCHILL|VOXI|LEBARA|LYCA|\bID MOBILE\b|COMMUNITY FIBRE|HYPEROPTIC/, 'bills'],
   [/BOOTS|SUPERDRUG|PHARMACY|DENTAL|DENTIST|OPTICIAN|SPECSAVERS|BARBER|HAIRDRESS|SALON|\bNHS\b/, 'health'],
-  [/AMAZON|AMZN|EBAY|ARGOS|PRIMARK|\bNEXT\b|ASOS|SHEIN|JD SPORTS|IKEA|CURRYS|TK ?MAXX|\bH ?& ?M\b|ZARA|MATALAN|TEMU|VINTED|DUNELM|SPORTS DIRECT|SCREWFIX|B&Q|WICKES|THE RANGE|POUNDLAND|SAVERS/, 'shopping'],
+  [/AMAZON|AMZN|EBAY|ARGOS|CHARLOTTE TILBURY|\bBTY\b|BEAUTY|COSMETIC|SEPHORA|LOOKFANTASTIC|CULT BEAUTY|PRIMARK|\bNEXT\b|ASOS|SHEIN|JD SPORTS|IKEA|CURRYS|TK ?MAXX|\bH ?& ?M\b|ZARA|MATALAN|TEMU|VINTED|DUNELM|SPORTS DIRECT|SCREWFIX|B&Q|WICKES|THE RANGE|POUNDLAND|SAVERS/, 'shopping'],
   [/CINEMA|ODEON|\bVUE\b|CINEWORLD|TICKETMASTER|SEETICKETS|BET365|SKY ?BET|PADDY ?POWER|WILLIAM HILL|LADBROKES|BETFAIR|CORAL|\bSTEAM\b|NINTENDO|\bPUB\b|BOWLING/, 'fun'],
   [/CASH (WITHDRAWAL|MACHINE)|\bATM\b|\bLNK\b|CASHPOINT/, 'cash'],
   [/\bPOT\b|SAVINGS|\bSAVER\b|\bISA\b|PREMIUM BONDS|NS ?& ?I/, 'savings'],
@@ -298,7 +298,7 @@ function neverText(budget) {
 const monthDate = (start, m) => new Date(start.getFullYear(), start.getMonth() + m, 1);
 
 /* ---------- categorisation ---------- */
-const NOISE = new Set(['FPS', 'BACS', 'TFR', 'GIRO', 'STO', 'CARD', 'PAYMENT', 'TO', 'FROM', 'POS', 'VIS', 'VISA', 'DD', 'SO', 'BGC', 'FPO', 'FPI', 'CPT', 'DEB', 'BP', 'CONTACTLESS', 'PURCHASE', 'ON', 'GB', 'GBR', 'UK', 'LTD', 'LIMITED', 'THE', 'AT', 'DEBIT', 'CREDIT', 'DIRECT', 'FASTER', 'PAYMENTS', 'APPLEPAY', 'APPLE', 'PAY', 'GOOGLE', 'CLEARED', 'REF', 'WWW', 'COM', 'CO']);
+const NOISE = new Set(['FPS', 'BACS', 'TFR', 'GIRO', 'STO', 'CARD', 'PAYMENT', 'TO', 'FROM', 'POS', 'VIS', 'VISA', 'DD', 'SO', 'BGC', 'FPO', 'FPI', 'CPT', 'DEB', 'BP', 'CONTACTLESS', 'PURCHASE', 'ON', 'GB', 'GBR', 'UK', 'LTD', 'LIMITED', 'THE', 'AT', 'DEBIT', 'CREDIT', 'DIRECT', 'FASTER', 'PAYMENTS', 'APPLEPAY', 'APPLE', 'PAY', 'GOOGLE', 'CLEARED', 'REF', 'WWW', 'COM', 'CO', 'SQ', 'SP', 'SUMUP', 'ZETTLE', 'IZETTLE', 'IZ', 'SMP', 'CRV', 'LSP', 'TST']);
 function merchantKey(desc) {
   const words = String(desc || '').toUpperCase().replace(/[^A-Z0-9&' ]+/g, ' ').split(/\s+/).filter(w => w.length > 1 && !/\d/.test(w) && !NOISE.has(w));
   return words.slice(0, 2).join(' ');
@@ -750,6 +750,7 @@ function viewSpending() {
     <input type="search" placeholder="Search…" value="${esc(ui.search)}" data-input="search" aria-label="Search"></div>
     ${state.accounts.length > 1 || cardDebts().length ? `<select style="margin-top:10px" data-change="filter-acc" aria-label="Filter by account">${accountOptions(ui.filterAcc, { cards: true, none: 'All accounts & cards' })}</select>` : ''}
     ${ui.filterCat || ui.search || ui.filterAcc ? `<p class="small muted">${tx.length} matching · ${money(filteredTotal)} spent</p>` : ''}
+    ${ui.filterCat === 'other' && tx.length ? '<button class="btn primary block" style="margin-bottom:8px" data-act="fix-other">Sort these in one go</button>' : ''}
     ${tx.length ? Object.keys(groups).map(d => `<div class="day-head">${fmtDay(d)}</div><ul class="list">${groups[d].map(txnItem).join('')}</ul>`).join('') : '<p class="muted">Nothing here yet.</p>'}
   </div>`;
 }
@@ -1056,8 +1057,10 @@ function usualCats(isIn) {
 function quickAdd(pre) {
   const last = state.categories.some(c => c.id === state.settings.lastCat) ? state.settings.lastCat : 'groceries';
   const isIn = !!(pre && pre.isIn);
-  ui.sheet = { quick: true, isIn, catId: (pre && pre.catId) || (isIn ? 'income' : last), amt: pre && pre.amount ? pre.amount.toFixed(2) : '', note: (pre && pre.note) || '', allCats: false };
+  ui.sheet = { quick: true, isIn, catId: (pre && pre.catId) || (isIn ? 'income' : last), amt: pre && pre.amount ? pre.amount.toFixed(2) : '', note: (pre && pre.note) || '', allCats: false, typed: null };
   openSheet(`${pre ? `<p class="tiny muted" style="text-align:center;margin:0 0 6px">📲 From ${esc(pre.from || 'your notification')}. Check it, then tap Add.</p>` : ''}<div class="seg" style="max-width:260px;margin:0 auto 6px"><button class="${isIn ? '' : 'on'}" data-act="qa-dir" data-in="0">Money out</button><button class="${isIn ? 'on' : ''}" data-act="qa-dir" data-in="1">Money in</button></div>
+    <input type="text" id="qaType" class="qa-type" placeholder="Type it, e.g. bike insurance 32.50" autocomplete="off" enterkeyhint="done">
+    <div id="qaMatch" class="qa-match small"></div>
     <div class="qa-amount num" id="qaAmt">£0</div>
     <div id="qaPlaces"></div>
     <div class="tiny muted" style="margin:2px 0 6px">Category</div><div class="chips scroll" id="qaCats"></div>
@@ -1070,6 +1073,106 @@ function quickAdd(pre) {
     <div class="keypad qa-keys">${['1', '2', '3', '4', '5', '6', '7', '8', '9', '.', '0', '⌫'].map(k => `<button type="button" data-act="qa-key" data-k="${k}" aria-label="${k === '⌫' ? 'Delete' : k}">${k}</button>`).join('')}</div>
     <button class="btn primary block big" data-act="qa-save" id="qaSave">Add</button>`, () => qaRefresh(true));
 }
+/* ---------- "type it": bike insurance 32.50 → amount, where it belongs ---------- */
+const TYPE_STOP = new Set(['on', 'for', 'the', 'at', 'to', 'my', 'a', 'an', 'of', 'and', 'in', 'from', 'paid', 'pay', 'payment', 'bought', 'spent', 'got', 'some', 'gbp', 'quid', 'pounds', 'p']);
+const TYPE_GENERIC = new Set(['insurance', 'bill', 'bills', 'cover', 'tax', 'sub', 'subscription', 'monthly', 'direct', 'debit', 'loan', 'card', 'account']);
+const TYPE_SYN = {
+  bike: ['motorbike', 'motorcycle', 'moto'], motorbike: ['bike', 'motorcycle'], motorcycle: ['bike', 'motorbike'], car: ['vehicle'],
+  phone: ['mobile'], mobile: ['phone'], internet: ['broadband', 'wifi'], wifi: ['broadband', 'internet'], broadband: ['internet', 'wifi'],
+  electric: ['electricity', 'energy', 'eon'], electricity: ['electric', 'energy'], gas: ['energy'], energy: ['gas', 'electric'],
+  telly: ['tv'], tv: ['television', 'licence', 'telly'], petrol: ['fuel'], diesel: ['fuel'], fuel: ['petrol', 'diesel'],
+  pet: ['petplan', 'vet'], dog: ['pet', 'vet'], cat: ['pet', 'vet'], house: ['home'], home: ['house', 'contents', 'buildings'],
+};
+// everyday words for categories the app has
+const TYPE_CAT = {
+  eating: /^(lunch|dinner|breakfast|brunch|coffee|tea|takeaway|takeout|pizza|chippy|chips|kebab|curry|chinese|indian|mcdonalds|maccies|kfc|nandos|greggs|starbucks|costa|cafe|restaurant|meal|snack|sandwich|subway|dominos|deliveroo|ubereats|justeat)$/,
+  groceries: /^(groceries|grocery|food|foodshop|shopping|tesco|asda|aldi|lidl|sainsburys|morrisons|coop|waitrose|iceland|milk|bread|supermarket)$/,
+  fuel: /^(petrol|diesel|fuel|esso|shell|bp|texaco|charging)$/,
+  transport: /^(bus|train|taxi|uber|bolt|parking|tram|metro|tube|ticket|toll|mot|service)$/,
+  fun: /^(cinema|pub|beer|pint|pints|drinks|night|gig|concert|bowling|game|games|steam|playstation|xbox|day)$/,
+  health: /^(pharmacy|chemist|dentist|prescription|boots|doctor|optician|glasses|medicine)$/,
+  gifts: /^(present|presents|gift|gifts|birthday|christmas|xmas|card)$/,
+  cash: /^(cash|atm|withdrawal)$/,
+  shopping: /^(clothes|shoes|amazon|argos|ebay|primark|ikea|b&q|screwfix|toolstation)$/,
+};
+const typeWords = t => String(t || '').toLowerCase().replace(/[’']/g, '').split(/[^a-z0-9&]+/).filter(w => w && !TYPE_STOP.has(w) && !/^\d/.test(w));
+const wordHit = (a, b) => a === b || (a.length >= 3 && b.startsWith(a) && (a.length >= 4 || b.length - a.length >= 3)) || (a.length >= 4 && b.includes(a)) || (b.length >= 4 && a.includes(b));
+function typedScore(words, target) {
+  const tw = typeWords(target); if (!tw.length) return 0;
+  let hits = 0, real = 0, miss = 0;
+  for (const w of words) {
+    const alts = [w, ...(TYPE_SYN[w] || [])];
+    if (tw.some(x => alts.some(a => wordHit(a, x)))) { hits += TYPE_GENERIC.has(w) ? 0.5 : 1; if (!TYPE_GENERIC.has(w)) real++; }
+    else if (!TYPE_GENERIC.has(w)) miss++;
+  }
+  return real ? hits - miss * 0.6 : 0;
+}
+const titleCase = t => t.replace(/\s+/g, ' ').trim().replace(/^./, c => c.toUpperCase());
+function parseTyped(text) {
+  const raw = String(text || '');
+  const m = raw.match(/[-+]?£?\s*(\d{1,6}(?:[.,]\d{1,2})?)\s*(?:p\b|pence\b)?/g);
+  let amount = 0, rest = raw;
+  if (m) {
+    const last = m[m.length - 1], pence = /p\b|pence/.test(last), n = parseFloat(last.replace(/[^\d.,]/g, '').replace(',', '.'));
+    amount = r2(pence && !/[.,]/.test(last) ? n / 100 : n);
+    rest = raw.replace(last, ' ');
+  }
+  const isIn = /\b(got|received|refund(ed)?|paid in|came in|wages|salary|sold|cashback|back from)\b/i.test(rest) || /^\s*\+/.test(raw);
+  const label = rest.replace(/[£+]/g, ' ').replace(/\b(on|for|at|paid|bought|spent|got|received)\b\s*$/i, '').replace(/^\s*(paid|bought|spent|got|received)\b/i, '').replace(/\s+/g, ' ').trim();
+  return { amount, label, isIn };
+}
+function matchTyped(label, isIn, amount) {
+  const words = typeWords(label);
+  if (!words.length) return null;
+  const best = (list, f) => list.map(x => ({ x, sc: f(x) })).filter(o => o.sc > 0.4).sort((a, b) => b.sc - a.sc)[0];
+  if (!isIn) {
+    // one of your bills
+    const bills = state.bills.filter(b => !b.toAccount);
+    const b = best(bills, b => typedScore(words, `${b.name} ${(b.match || '').replace(/\|/g, ' ')}`) + (b.type || billType(b) ? typedScore(words, BILL_TYPE[billType(b)][2]) * 0.3 : 0) + (amount && Math.abs(b.amount - amount) <= Math.max(1, b.amount * 0.1) ? 0.3 : 0));
+    // a card or loan you're paying off
+    const debts = activeDebts();
+    const d = best(debts, d => typedScore(words, `${d.name} ${lenderWord(d)} ${d.type || ''}`));
+    if (b && (!d || b.sc >= d.sc)) return { kind: 'bill', bill: b.x, catId: b.x.catId || 'bills', note: b.x.name, account: b.x.accountId };
+    if (d) return { kind: 'debt', debt: d.x, catId: 'debtpay', note: `Payment to ${splitBase(d.x)}` };
+  }
+  // somewhere you've added before
+  const seen = {};
+  for (const t of state.txns) {
+    if (isIn !== (t.amount < 0) || t.toAccount) continue;
+    const name = t.note || prettyDesc(t.desc || ''); if (!name || name.length > 30) continue;
+    const k = normName(name); if (!seen[k] || t.date > seen[k].date) seen[k] = { name, catId: t.catId, date: t.date };
+  }
+  const past = best(Object.values(seen), x => { const tw = typeWords(x.name); return tw.length && words.every(w => tw.some(y => wordHit(w, y))) ? 1 + words.length * 0.1 : 0; });
+  if (past && state.categories.some(c => c.id === past.x.catId)) return { kind: 'past', catId: past.x.catId, note: past.x.name };
+  // everyday words, then the app's own sorting rules
+  const has = id => state.categories.some(c => c.id === id);
+  if (!isIn) for (const [id, re] of Object.entries(TYPE_CAT)) if (has(id) && words.some(w => re.test(w))) return { kind: 'word', catId: id, note: titleCase(label) };
+  const byName = state.categories.find(c => (isIn ? c.kind === 'income' : c.kind !== 'income') && words.some(w => typeWords(c.name).some(y => w.length >= 4 && wordHit(w, y))));
+  if (byName) return { kind: 'word', catId: byName.id, note: titleCase(label) };
+  const c = categorise(label.toUpperCase(), isIn, false, amount);
+  if (c && c !== 'other' && c !== 'income' && has(c)) return { kind: 'rule', catId: c, note: titleCase(label) };
+  return { kind: 'none', catId: null, note: titleCase(label) };
+}
+function qaTyped() {
+  const s = ui.sheet; if (!s || !s.quick) return;
+  const box = $('#qaType'), text = box ? box.value : '';
+  if (!text.trim()) { s.typed = null; s.billId = s.debtId = null; $('#qaMatch').innerHTML = ''; return qaRefresh(true); }
+  const p = parseTyped(text);
+  if (p.amount > 0) s.amt = p.amount.toFixed(2).replace(/\.00$/, '');
+  if (p.isIn !== s.isIn) { s.isIn = p.isIn; $$('[data-act="qa-dir"]').forEach(b => b.classList.toggle('on', (b.dataset.in === '1') === s.isIn)); }
+  const m = matchTyped(p.label, s.isIn, p.amount);
+  s.typed = m; s.billId = m && m.kind === 'bill' ? m.bill.id : null; s.debtId = m && m.kind === 'debt' ? m.debt.id : null;
+  if (m) { s.note = m.note; if (m.catId) s.catId = m.catId; if ($('#tNote')) $('#tNote').value = ''; }
+  if (m && m.account && $('#tAcc') && [...$('#tAcc').options].some(o => o.value === m.account)) $('#tAcc').value = m.account;
+  const c = m && m.catId ? cat(m.catId) : null;
+  const looksRegular = m && m.kind !== 'bill' && m.kind !== 'debt' && !s.isIn && (['bills', 'housing', 'subs'].includes(m.catId) || /insurance|tax|licen[cs]e|subscription|membership|broadband|phone|mobile|gym|rent|mortgage|water|council/i.test(p.label));
+  $('#qaMatch').innerHTML = !m ? '' : m.kind === 'bill' ? `${esc(m.bill.emoji || '🧾')} Your bill <b>${esc(m.bill.name)}</b>${m.bill.accountId ? ` · paid from ${esc(accountName(m.bill.accountId))}` : ''}<div class="tiny muted">It counts as this month's payment.</div>`
+    : m.kind === 'debt' ? `💳 A payment to <b>${esc(splitBase(m.debt))}</b><label class="check tiny"><input type="checkbox" id="qaOffBal" checked> Take it off what you owe (${money(m.debt.balance, true)})</label>`
+    : c ? `${c.emoji} <b>${esc(c.name)}</b>${m.kind === 'past' ? ' <span class="tiny muted">· like last time</span>' : ''}${looksRegular ? `<label class="check tiny"><input type="checkbox" id="qaMakeBill"> It's a regular bill: add <b>${esc(m.note)}</b> to my bills, monthly</label>` : ''}`
+    : `<span class="muted">Pick a category below.</span>`;
+  qaRefresh(true);
+}
+
 function qaRefresh(all) {
   const s = ui.sheet; if (!s || !s.quick) return;
   const amt = s.amt || '0';
@@ -1095,8 +1198,19 @@ function qaKey(k) {
 function qaSave() {
   const s = ui.sheet, amt = r2(parseFloat(s.amt));
   if (!(amt > 0)) { toast('Type the amount first'); $('#qaAmt').classList.remove('shake'); void $('#qaAmt').offsetWidth; $('#qaAmt').classList.add('shake'); return; }
-  const note = ($('#tNote').value.trim() || s.note || '').trim();
-  addManualTxn({ amount: s.isIn ? -amt : amt, catId: s.catId, note, date: $('#tDate').value || todayISO(), account: $('#tAcc').value }, s.isIn);
+  const note = ($('#tNote').value.trim() || s.note || '').trim(), date = $('#tDate').value || todayISO(), account = $('#tAcc').value;
+  const t = { amount: s.isIn ? -amt : amt, catId: s.catId, note, date, account };
+  if (s.billId && !s.isIn) t.billId = s.billId;
+  if (s.debtId && !s.isIn && $('#qaOffBal') && $('#qaOffBal').checked) {
+    const d = state.debts.find(x => x.id === s.debtId);
+    if (d) { setDebtBalance(d, d.balance - amt); (d.log = d.log || []).push({ id: uid(), date, kind: 'payment', amount: amt, balance: d.balance }); }
+  }
+  if (!s.isIn && $('#qaMakeBill') && $('#qaMakeBill').checked && note) {
+    const b = { id: uid(), name: note, emoji: '🧾', amount: amt, freq: 'monthly', start: date, accountId: isDebtId(account) ? defaultAccountId() : account, catId: s.catId || 'bills', match: '' };
+    b.type = billType(b); b.emoji = (BILL_TYPE[b.type] || [])[1] || '🧾';
+    state.bills.push(b); t.billId = b.id;
+  }
+  addManualTxn(t, s.isIn);
 }
 function addManualTxn(t, isIn) {
   state.txns.push({ id: uid(), source: 'manual', created: Date.now(), ...t });
@@ -1168,6 +1282,40 @@ function takePaymentText(text) {
   const found = parsePaymentNotes(text);
   if (!found.length) { toast("Couldn't find an amount in that notification"); return quickAdd(); }
   paymentsFlow(found, 'your Nationwide notification');
+}
+
+/* ---------- sort everything in "Other" in one go ---------- */
+function sortOtherGroups() {
+  const groups = {}, singles = [];
+  for (const t of state.txns) {
+    if (t.catId !== 'other' || t.toAccount) continue;
+    const k = t.desc ? merchantKey(t.desc) : normName(t.note || '');
+    if (!k) { singles.push(t); continue; }
+    const g = groups[k] || (groups[k] = { key: k, name: txnTitle(t), tx: [] }); g.tx.push(t);
+  }
+  return { groups: Object.values(groups).sort((a, b) => sum(b.tx, t => Math.abs(t.amount)) - sum(a.tx, t => Math.abs(t.amount))), singles: singles.sort((a, b) => b.date.localeCompare(a.date)) };
+}
+function sortOtherSheet() {
+  const { groups, singles } = sortOtherGroups();
+  if (!groups.length && !singles.length) return toast('Nothing in Other 🎉');
+  ui.sortOther = { groups, singles };
+  const opts = (isIn) => `<option value="">Leave in Other</option>` + state.categories.filter(c => c.id !== 'other' && (isIn ? ['income', 'refund', 'transfer', 'savings'].includes(c.id) || c.kind === 'income' : c.kind !== 'income')).map(c => `<option value="${c.id}">${c.emoji} ${esc(c.name)}</option>`).join('');
+  openSheet(`<h2>Sort “Other”</h2><p class="small muted" style="margin-top:0">Pick a category for each. Shops you sort are remembered for future statements.</p>
+    <ul class="list sort-list">${groups.map((g, i) => `<li><div class="grow"><div class="title">${esc(g.name)}</div><div class="tiny muted">${g.tx.length > 1 ? `${g.tx.length} payments · ` : ''}${money(sum(g.tx, t => Math.abs(t.amount)))}${g.tx[0].desc ? ` · ${esc(g.tx[0].desc.slice(0, 32))}` : ''}</div></div><select class="sortCat" data-g="${i}">${opts(g.tx[0].amount < 0)}</select></li>`).join('')}
+    ${singles.map((t, i) => `<li><div class="grow"><div class="title">${esc(txnTitle(t))} <span class="tiny muted">· ${fmtDay(t.date)}</span></div><div class="tiny muted">${money(Math.abs(t.amount))} · no shop name on the statement</div><input type="text" class="sortNote" data-s="${i}" placeholder="What was it? (optional)"></div><select class="sortCat" data-s="${i}">${opts(t.amount < 0)}</select></li>`).join('')}</ul>
+    <button class="btn primary block" data-act="sort-other-save">Save</button>`);
+}
+function saveSortOther() {
+  const { groups, singles } = ui.sortOther || { groups: [], singles: [] }; let n = 0;
+  for (const el of $$('.sortCat')) {
+    const c = el.value; if (!c) continue;
+    if (el.dataset.g != null) {
+      const g = groups[+el.dataset.g]; g.tx.forEach(t => { t.catId = c; n++; });
+      if (g.tx[0].desc) { state.rules = state.rules.filter(r => r.match !== g.key); state.rules.unshift({ id: uid(), match: g.key, catId: c }); }
+    } else { const t = singles[+el.dataset.s]; t.catId = c; n++; }
+  }
+  for (const el of $$('.sortNote')) { const v = el.value.trim(); if (v) singles[+el.dataset.s].note = v; }
+  ui.sortOther = null; save(); closeSheet(); render(); toast(n ? `Sorted ${n} ✓` : 'Nothing changed');
 }
 
 /* ---------- transaction sheet ---------- */
@@ -1851,7 +1999,8 @@ async function parsePdfStatement(file, pagesIn) {
       } else if (bal != null && prevBal != null) value = r2(prevBal - bal) * (isCard ? -1 : 1);
       if (bal != null) prevBal = bal;
       if (value == null || !r2(value)) { pending = null; return; }
-      const clean = (desc || pending || '').replace(/\s+(DD|DEB|FPI|FPO|BGC|SO|CPT|BP|TFR|CHQ|POS|ATM|DEP|BACS|COR|D\/D|S\/O|VIS|DR|CR|PAY)$/i, '').trim();
+      const generic = /^(contactless( payment)?|card payment|visa (purchase|payment)|debit card( payment)?|payment|purchase|pos|google pay|apple pay)$/i;
+      const clean = (pending && desc && generic.test(desc.trim()) ? `${desc} ${pending}` : (desc || pending || '')).replace(/\s+(DD|DEB|FPI|FPO|BGC|SO|CPT|BP|TFR|CHQ|POS|ATM|DEP|BACS|COR|D\/D|S\/O|VIS|DR|CR|PAY)$/i, '').trim();
       last = { date: curDate, desc: clean || 'Transaction', amount: r2(value), balance: bal };
       out.push(last); lastIdx = idx; pending = null;
     });
@@ -2242,6 +2391,7 @@ function fillBillAccounts() {
 }
 function billMatch(b, t) {
   if (!(t.amount > 0)) return false;
+  if (t.billId) return t.billId === b.id;
   if (b.toAccount && t.account !== b.accountId) return false;
   if (b.match) return hasWords(`${t.desc || ''} ${t.note || ''}`, b.match);
   return t.catId === b.catId && Math.abs(t.amount - b.amount) <= Math.max(1, b.amount * 0.1) && (!b.accountId || t.account === b.accountId);
@@ -2891,7 +3041,7 @@ function applyMergeBackup() {
 function applyRestore(s) {
   if (!s || !s.version || !Array.isArray(s.txns)) return toast('That isn’t a Finance Tracker backup file');
   if (!confirm(`Replace everything on this phone with the backup (${s.txns.length} transactions, ${(s.debts || []).length} debts)?`)) return;
-  state = migrate(s); save(); setTab('home'); toast('Backup restored');
+  state = migrate(s); resortOther(); save(); setTab('home'); toast('Backup restored');
 }
 
 /* ---------- events ---------- */
@@ -2900,8 +3050,8 @@ const actions = {
   back: goBack,
   add: () => quickAdd(),
   'qa-key': el => qaKey(el.dataset.k),
-  'qa-dir': el => { const s = ui.sheet; s.isIn = el.dataset.in === '1'; s.catId = s.isIn ? 'income' : (state.settings.lastCat || 'groceries'); s.note = ''; $$('.seg button', $('#sheet')).forEach(b => b.classList.toggle('on', b === el)); qaRefresh(true); },
-  'qa-place': el => { const s = ui.sheet, same = s.note === el.dataset.name; s.note = same ? '' : el.dataset.name; if (!same) s.catId = el.dataset.cat; if ($('#tNote')) $('#tNote').value = ''; qaRefresh(true); },
+  'qa-dir': el => { const s = ui.sheet; s.isIn = el.dataset.in === '1'; s.billId = s.debtId = null; if ($('#qaMatch')) $('#qaMatch').innerHTML = ''; s.catId = s.isIn ? 'income' : (state.settings.lastCat || 'groceries'); s.note = ''; $$('.seg button', $('#sheet')).forEach(b => b.classList.toggle('on', b === el)); qaRefresh(true); },
+  'qa-place': el => { const s = ui.sheet, same = s.note === el.dataset.name; s.billId = s.debtId = null; if ($('#qaMatch')) $('#qaMatch').innerHTML = ''; s.note = same ? '' : el.dataset.name; if (!same) s.catId = el.dataset.cat; if ($('#tNote')) $('#tNote').value = ''; qaRefresh(true); },
   'qa-cat': el => { ui.sheet.catId = el.dataset.id; $$('#qaCats .chip').forEach(c => c.classList.toggle('on', c === el)); },
   'qa-allcats': () => { ui.sheet.allCats = true; qaRefresh(true); },
   'qa-details': () => { $('#qaMore').classList.toggle('hidden'); },
@@ -2920,7 +3070,8 @@ const actions = {
   'all-cats': () => { ui.allCats = !ui.allCats; rerenderKeepScroll(); },
   'filter-clear': () => { ui.filterCat = ''; render(); },
   'filter-cat': el => { ui.filterCat = el.dataset.id; render(); const l = $('#txList'); if (l) l.scrollIntoView({ behavior: 'smooth' }); },
-  'fix-other': () => { ui.filterCat = 'other'; ui.offset = 0; setTab('spending'); const l = $('#txList'); if (l) l.scrollIntoView(); toast('Tap each one to pick a category. Tick “Always…” to sort similar ones too.'); },
+  'fix-other': () => sortOtherSheet(),
+  'sort-other-save': () => saveSortOther(),
   'undo-import': el => { const m = state.imports.find(x => x.id === el.dataset.id); if (!m || !confirm(`Remove the ${m.n} transactions from ${m.file}? You can add the statement again afterwards.`)) return; const before = state.txns.length; state.txns = state.txns.filter(t => t.batch !== m.id); state.imports = state.imports.filter(x => x !== m); save(); render(); toast(`Removed ${before - state.txns.length} transactions`); },
   'close-sheet': () => closeSheet(),
   'edit-txn': el => txnSheet(el.dataset.id),
@@ -3059,6 +3210,7 @@ document.addEventListener('change', e => {
 });
 let searchTimer;
 document.addEventListener('input', e => {
+  if (e.target.id === 'qaType') { clearTimeout(ui.typeT); ui.typeT = setTimeout(qaTyped, 180); }
   if (e.target.id === 'xtra' || e.target.id === 'lump') updateBoost();
   if (e.target.id === 'clRate' || e.target.id === 'clYears') { const o = $('#clOut'); if (o) o.innerHTML = consolidationText(); }
   if (e.target.dataset.input === 'search') {
@@ -3255,6 +3407,7 @@ function handleSharedFiles(files) {
 
 // a file box of its own, so redrawing the screen while the phone's picker is open can't lose the file
 function pickBackup(mode) {
+  ui.restorePick = mode;
   const inp = document.createElement('input');
   inp.type = 'file'; inp.accept = '.json,application/json'; inp.style.display = 'none';
   inp.addEventListener('change', () => { const f = inp.files && inp.files[0]; inp.remove(); if (f) restoreData(f, mode); });
@@ -3327,6 +3480,18 @@ function nativeNotifyCard() {
     <p class="tiny muted">Android warns that this lets the app read all notifications. Finances only keeps ones from the Nationwide app that mention £, and they never leave your phone. Nationwide's notifications can be set to Silent and this still works.</p>
     ${(state.inbox || []).length ? `<button class="btn block" style="margin-top:8px" data-act="inbox">Check ${state.inbox.length} waiting payment${state.inbox.length > 1 ? 's' : ''}</button>` : ''}</div>`;
 }
-function afterOpen() { if (NATIVE) { if (takeNativeNotes()) render(); takeNativeShared(); } if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
+// when the built-in sorting learns new shops, re-sort what's still in "Other" (once)
+const RESORT_VERSION = 2;
+function resortOther() {
+  if ((state.settings.resort || 0) >= RESORT_VERSION) return 0;
+  let n = 0;
+  for (const t of state.txns) {
+    if (t.catId !== 'other' || !t.desc || t.toAccount) continue;
+    const c = categorise(t.desc, t.amount < 0, isDebtId(t.account), Math.abs(t.amount));
+    if (c && !['other', 'income', 'transfer'].includes(c) && state.categories.some(x => x.id === c)) { t.catId = c; n++; }
+  }
+  state.settings.resort = RESORT_VERSION; save(); return n;
+}
+function afterOpen() { if (!appLocked() && resortOther()) render(); if (NATIVE) { if (takeNativeNotes()) render(); takeNativeShared(); } if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
 if (localStorage.getItem(ENC)) showLock();
 else { render(); afterOpen(); }
