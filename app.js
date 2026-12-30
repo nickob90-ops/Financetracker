@@ -30,6 +30,7 @@ const parseISO = s => { const [y, m, d] = String(s).split('-').map(Number); retu
 const todayISO = () => iso(new Date());
 const daysBetween = (a, b) => Math.round((parseISO(b) - parseISO(a)) / 864e5);
 const fmtDay = s => { const d = parseISO(s); const y = d.getFullYear() !== new Date().getFullYear() ? ' ' + d.getFullYear() : ''; return `${d.getDate()} ${MONTHS[d.getMonth()]}${y}`; };
+const fmtDayOr = s => s ? fmtDay(s) : '—';
 const fmtMonth = d => `${MONTHS_LONG[d.getMonth()]} ${d.getFullYear()}`;
 const fmtMonthShort = d => `${MONTHS[d.getMonth()]} ’${String(d.getFullYear()).slice(2)}`;
 const fmtMonthYr = d => `${MONTHS[d.getMonth()]} ${d.getFullYear()}`;
@@ -1170,6 +1171,22 @@ function pairOwnTransfers() {
     if (b && !b.toAccount && b.accountId === out.account) { b.toAccount = inn.account; b.catId = 'transfer'; }
   }
   return n;
+}
+function repairData4() {
+  if ((state.settings.repaired || 0) >= 4) return false;
+  state.settings.repaired = 4;
+  for (const inc of state.incomes) {
+    if (!monthly(inc) || inc.day || !inc.start) continue;
+    const seen = state.txns.filter(t => incomeTxnMatch(inc, t)).map(t => t.date).sort().slice(-8);
+    if (seen.length < 2) continue;
+    const at = (D, x) => { const y = +x.slice(0, 4), m = +x.slice(5, 7); return weekdayBefore(`${x.slice(0, 8)}${String(Math.min(D, new Date(y, m, 0).getDate())).padStart(2, '0')}`); };
+    const fits = D => seen.filter(x => at(D, x) === x || at(D, iso(new Date(+x.slice(0, 4), +x.slice(5, 7), 1))) === x).length;
+    const cur = parseISO(inc.start).getDate();
+    let best = cur;
+    for (let D = 1; D <= 31; D++) if (fits(D) > fits(best)) best = D;
+    if (fits(best) >= 2) { inc.day = best; inc.workday = inc.workday === false ? 'none' : (inc.workday || 'before'); const y = +inc.start.slice(0, 4), m = +inc.start.slice(5, 7); inc.start = `${inc.start.slice(0, 8)}${String(Math.min(best, new Date(y, m, 0).getDate())).padStart(2, '0')}`; }
+  }
+  return true;
 }
 function repairData3() {
   if ((state.settings.repaired || 0) >= 3) return false;
@@ -3330,7 +3347,10 @@ function bankHolidays(y) {
   return (bankHols[y] = new Set(out.map(iso)));
 }
 const weekdayBefore = x => { const d = parseISO(x); for (let n = 0; n < 7 && (d.getDay() === 6 || d.getDay() === 0 || bankHolidays(d.getFullYear()).has(iso(d))); n++) d.setDate(d.getDate() - 1); return iso(d); };
-const incomeDates = (inc, from, to) => occurrences(inc, addDaysISO(from, -3), addDaysISO(to, 3)).map(d => inc.freq === 'monthly' && inc.workday !== false ? weekdayBefore(d) : d).filter(d => d >= from && d <= to);
+const weekdayAfter = x => { const d = parseISO(x); for (let n = 0; n < 7 && (d.getDay() === 6 || d.getDay() === 0 || bankHolidays(d.getFullYear()).has(iso(d))); n++) d.setDate(d.getDate() + 1); return iso(d); };
+const monthly = inc => !!(FREQ[inc.freq] || FREQ.monthly).months;
+const payShift = (inc, d) => !monthly(inc) || inc.workday === false || inc.workday === 'none' ? d : inc.workday === 'after' ? weekdayAfter(d) : weekdayBefore(d);
+const incomeDates = (inc, from, to) => occurrences(inc, addDaysISO(from, -5), addDaysISO(to, 5)).map(d => payShift(inc, d)).filter(d => d >= from && d <= to);
 function incomeTxnMatch(inc, t) {
   if (!(t.amount < 0) || t.account !== inc.accountId && inc.accountId) return false;
   if (inc.match && hasWords(`${t.desc || ''} ${t.note || ''}`, inc.match)) return true;
@@ -3573,16 +3593,17 @@ function detectIncome() {
     const amts = tx.map(t => -t.amount).sort((a, b) => a - b), med = amts[Math.floor(amts.length / 2)];
     if (amts[amts.length - 1] > med * 1.6 || med < 5) continue;
     const last = tx[tx.length - 1], name = prettyDesc(last.desc);
-    let start = last.date;
+    let start = last.date, dayFound;
     if (freq === 'monthly') {
       // the day it's really due: pay that lands on a Friday may be for the weekend after
       const dayIn = (t, D) => { const y = +t.date.slice(0, 4), m = +t.date.slice(5, 7), dim = new Date(y, m, 0).getDate(); return weekdayBefore(`${t.date.slice(0, 8)}${String(Math.min(D, dim)).padStart(2, '0')}`); };
       const cands = [...new Set(tx.flatMap(t => [0, 1, 2].map(k => +t.date.slice(8, 10) + k)))].filter(D => D <= 31).sort((a, b) => b - a);
       const fits = D => tx.filter(t => dayIn(t, D) === t.date).length;
       const best = cands.reduce((m, D) => fits(D) > fits(m) ? D : m, +last.date.slice(8, 10));
+      if (fits(best) >= tx.length - 1) dayFound = best;
       if (fits(best) >= tx.length - 1) start = dayIn(last, best) === last.date ? `${last.date.slice(0, 8)}${String(Math.min(best, new Date(+last.date.slice(0, 4), +last.date.slice(5, 7), 0).getDate())).padStart(2, '0')}` : last.date;
     }
-    out.push({ key: k, match: matchTextFor(tx.map(t => t.desc), k), name: /SALARY|WAGES|PAYROLL/i.test(last.desc) && !/salary/i.test(name) ? `Salary (${name})` : name, amount: r2(-sum(tx.slice(-3), t => t.amount) / Math.min(3, tx.length)), freq, start, accountId: acct(last.account) ? last.account : defaultAccountId(), count: tx.length });
+    out.push({ key: k, match: matchTextFor(tx.map(t => t.desc), k), name: /SALARY|WAGES|PAYROLL/i.test(last.desc) && !/salary/i.test(name) ? `Salary (${name})` : name, amount: r2(-sum(tx.slice(-3), t => t.amount) / Math.min(3, tx.length)), freq, start, day: dayFound, workday: dayFound ? 'before' : undefined, accountId: acct(last.account) ? last.account : defaultAccountId(), count: tx.length });
   }
   return out.sort((a, b) => b.amount - a.amount);
 }
@@ -3862,7 +3883,10 @@ function incomeForm(id) {
     ${id ? '' : `<div class="chips">${INCOME_PRESETS.map((p, i) => `<button type="button" class="chip" data-act="inc-preset" data-i="${i}">${p[1]} ${esc(p[0])}</button>`).join('')}</div>`}
     <div class="field-row" style="grid-template-columns:70px 1fr"><label class="field"><span>Emoji</span><input type="text" id="iEmoji" value="${esc(inc.emoji || '💰')}" maxlength="4" style="text-align:center"></label><label class="field"><span>Name</span><input type="text" id="iName" value="${esc(inc.name)}"></label></div>
     <div class="field-row"><label class="field"><span>Usual amount (£)</span><input type="text" inputmode="decimal" id="iAmt" value="${inc.amount ? Number(inc.amount).toFixed(2) : ''}"></label><label class="field"><span>How often</span><select id="iFreq">${freqOptions(inc.freq)}</select></label></div>
-    <div class="field-row"><label class="field"><span>Next payment date</span><input type="date" id="iStart" value="${nextDue(inc) || inc.start}"></label><label class="field"><span>Paid into</span><select id="iAcc">${accountOptions(inc.accountId)}</select></label></div>
+    <div class="field-row" id="iDayRow"${monthly(inc) ? '' : ' hidden'}><label class="field"><span>Paid on the</span><select id="iDay">${Array.from({ length: 31 }, (_, k) => k + 1).map(n => `<option value="${n}"${n === (inc.day || parseISO(inc.start || todayISO()).getDate()) ? ' selected' : ''}>${ordinal(n)}${n >= 29 ? ' (or the last day)' : ''}</option>`).join('')}</select></label>
+      <label class="field"><span>On a weekend or bank holiday</span><select id="iShift"><option value="before"${inc.workday !== 'after' && inc.workday !== false && inc.workday !== 'none' ? ' selected' : ''}>Paid the working day before</option><option value="after"${inc.workday === 'after' ? ' selected' : ''}>Paid the working day after</option><option value="none"${inc.workday === false || inc.workday === 'none' ? ' selected' : ''}>Paid that day anyway</option></select></label></div>
+    <p class="tiny muted" id="iNextPay" style="margin-top:-4px">${monthly(inc) && inc.amount ? `Next: <b>${fmtDayOr(incomeDates(inc, todayISO(), addDaysISO(todayISO(), 400)).find(x => !incomeArrived(inc, x)))}</b>` : ''}</p>
+    <div class="field-row"><label class="field" id="iStartRow"${monthly(inc) ? ' hidden' : ''}><span>Next payment date</span><input type="date" id="iStart" value="${nextDue(inc) || inc.start}"></label><label class="field"><span>Paid into</span><select id="iAcc">${accountOptions(inc.accountId)}</select></label></div>
     <label class="field"><span>Shows on statements as (optional)</span><input type="text" id="iMatch" value="${esc(inc.match || '')}" placeholder="e.g. CHILD BENEFIT, ACME LTD" autocapitalize="characters"></label>
     <h3>Where should it go when it arrives?</h3>
     <p class="tiny muted" style="margin-top:-4px">Leave an amount blank to move whatever's left. Leave the account empty if it stays put.</p>
@@ -3877,10 +3901,15 @@ function saveIncome(id) {
   const alloc = [0, 1, 2].map(i => ({ amount: r2(parseMoney($(`#iAA${i}`).value)) || 0, to: $(`#iAT${i}`).value })).filter(a => a.to);
   const fields = { name, emoji: $('#iEmoji').value.trim() || '💰', amount, freq: $('#iFreq').value, start: $('#iStart').value || todayISO(), accountId: $('#iAcc').value, match: $('#iMatch').value.trim().toUpperCase(), alloc };
   const old = id && state.incomes.find(x => x.id === id);
+  if (monthly(fields)) {
+    const D = Number($('#iDay').value) || 1, base = (old && old.start) || todayISO(), y = +base.slice(0, 4), m = +base.slice(5, 7);
+    fields.day = D; fields.workday = $('#iShift').value === 'none' ? 'none' : $('#iShift').value;
+    fields.start = `${base.slice(0, 8)}${String(Math.min(D, new Date(y, m, 0).getDate())).padStart(2, '0')}`;
+  } else { fields.day = undefined; }
   if (alloc.length && (!old || JSON.stringify(old.alloc || []) !== JSON.stringify(alloc))) fields.allocSince = todayISO();
   upsertIncome(id, fields);
   save(); closeSheet(); render(); toast('Saved');
-  const day = parseISO(fields.start).getDate(), main = [...myIncomes()].sort((a, b) => perMonth(b) - perMonth(a))[0];
+  const day = fields.day || parseISO(fields.start).getDate(), main = [...myIncomes()].sort((a, b) => perMonth(b) - perMonth(a))[0];
   if (fields.freq === 'monthly' && main && main.name === fields.name && day > 1 && day <= 28 && (state.settings.monthStartDay || 1) !== day && !state.settings.askedMonthStart)
     setTimeout(() => openSheet(`<h2>Start your month on payday?</h2><p class="small muted" style="margin-top:0">${esc(fields.name)} comes on the ${day}${['st', 'nd', 'rd'][((day + 90) % 100 - 10) % 10 - 1] || 'th'}. Running your budget month from payday to payday makes your limits and “this month” match your money.</p>
       <button class="btn primary block" data-act="month-payday" data-d="${day}">Yes, start on the ${day}${['st', 'nd', 'rd'][((day + 90) % 100 - 10) % 10 - 1] || 'th'}</button><button class="btn block" style="margin-top:8px" data-act="month-keep">Keep calendar months</button>`), 350);
@@ -4300,6 +4329,12 @@ const changes = {
   },
 };
 document.addEventListener('change', e => {
+  if (['iDay', 'iShift', 'iFreq'].includes(e.target.id) && $('#iDay')) {
+    const tmp = { freq: $('#iFreq').value, day: Number($('#iDay').value), workday: $('#iShift').value, start: `${todayISO().slice(0, 8)}01` };
+    tmp.start = `${todayISO().slice(0, 8)}${String(Math.min(tmp.day, new Date(+todayISO().slice(0, 4), +todayISO().slice(5, 7), 0).getDate())).padStart(2, '0')}`;
+    $('#iDayRow').hidden = !monthly(tmp); $('#iStartRow').hidden = monthly(tmp);
+    $('#iNextPay').innerHTML = monthly(tmp) ? `Next: <b>${fmtDayOr(incomeDates(tmp, todayISO(), addDaysISO(todayISO(), 400))[0])}</b>, then ${incomeDates(tmp, todayISO(), addDaysISO(todayISO(), 400)).slice(1, 4).map(fmtDay).join(', ')}` : '';
+  }
   const el = e.target;
   if (el.id === 'impFile' && el.files.length) return handleImportFiles([...el.files]);
   if (el.id === 'qaShot' && el.files[0]) { const f = el.files[0]; el.value = ''; closeSheet(); return handleBillFiles([f]); }
@@ -4614,6 +4649,6 @@ function resortOther() {
   }
   state.settings.resort = RESORT_VERSION; save(); return n;
 }
-function afterOpen() { if (!appLocked() && (repairData() | repairData3() | resortOther() | rollRenewals())) { save(); render(); } if (NATIVE) { if (takeNativeNotes()) render(); takeNativeShared(); } if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
+function afterOpen() { if (!appLocked() && (repairData() | repairData3() | repairData4() | resortOther() | rollRenewals())) { save(); render(); } if (NATIVE) { if (takeNativeNotes()) render(); takeNativeShared(); } if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
 if (localStorage.getItem(ENC)) showLock();
 else { render(); afterOpen(); }
