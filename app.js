@@ -278,10 +278,14 @@ function debtDates(db, from, to) {
   const f = parseISO(from); return occurrences({ freq: 'monthly', start: iso(new Date(f.getFullYear(), f.getMonth() - 1, Math.min(28, db.payDay))), day: db.payDay }, from, to);
 }
 // a payment to this debt seen on (or a few days around) a due date
-function debtPaidNear(db, d) {
+function debtPaidNear(db, d, a) {
   const lo = addDaysISO(d, -7), hi = addDaysISO(d, 7);
-  if ((db.log || []).some(l => l.kind === 'payment' && !l.extra && l.date >= lo && l.date <= hi)) return true;
-  return state.txns.some(t => t.amount > 0 && !t.extra && t.date >= lo && t.date <= hi && (t.debtId === db.id || (t.catId === 'debtpay' && !t.debtId && debtTxnMatch(db, t))));
+  const fromBank = state.txns.some(t => t.amount > 0 && !t.extra && t.date >= lo && t.date <= hi && (t.debtId === db.id || (t.catId === 'debtpay' && !t.debtId && debtTxnMatch(db, t))) && (!a || t.account === a.id));
+  if (fromBank) return true;
+  // only the card's statement shows it: for a bank account's forecast it's paid only if that account's balance was set after it
+  const seen = (db.log || []).filter(l => l.kind === 'payment' && !l.extra && l.date >= lo && l.date <= hi);
+  if (!seen.length) return !a && state.txns.some(t => t.amount > 0 && !t.extra && t.date >= lo && t.date <= hi && (t.debtId === db.id || (t.catId === 'debtpay' && !t.debtId && debtTxnMatch(db, t))));
+  return !a || !!(a.anchor && seen.some(l => l.date <= a.anchor.date));
 }
 const LENDER_ALIAS = { NATIONWIDE: ['NBS'], NBS: ['NATIONWIDE'], BARCLAYCARD: ['BARCLAYS', 'BARCLAYCARD'], BARCLAYS: ['BARCLAYCARD'], 'M&S': ['MARKS', 'M AND S', 'M & S', 'MANDS'], MARKS: ['M&S', 'M AND S'], AMEX: ['AMERICAN EXP', 'AMERICAN EXPRESS'], AMERICAN: ['AMEX'], SAINSBURY: ['SAINSBURYS BANK', 'SAINSBURY S BANK'], SAINSBURYS: ['SAINSBURYS BANK'], TESCO: ['TESCO BANK'], JOHN: ['JOHN LEWIS'], VANQUIS: ['VANQUIS BANK'], CAPITAL: ['CAPITAL ONE'] };
 const LENDER_NEEDS = { PAYPAL: /\bCREDIT\b|\bPPC\b/, AMAZON: /\bCARD\b|NEWDAY|BARCLAYCARD|CREDIT/, KLARNA: /\bREPAY|INSTALMENT|\bCREDIT\b/, CLEARPAY: /INSTALMENT|REPAY/, ARGOS: /CARD|CREDIT|FINANCE/, VERY: /CREDIT|PAYMENT/, NEXT: /CREDIT|NEXTPAY|ACCOUNT/ };
@@ -314,7 +318,7 @@ function simulate(debts, budget, strategy, opts = {}) {
   const paidNow = opts.noPaidNow ? {} : Object.fromEntries(ds.map(x => [x.id, paidThisMonth(x.src, m0)]));
   const series = [{ date: new Date(now0.getFullYear(), now0.getMonth(), 1), total: r2(sum(ds, x => x.bal)) }];
   let totalInterest = 0, m = 0, rise = null;
-  const MAX = 600;
+  const MAX = opts.maxMonths || 600;
   const cardish = x => !/loan|finance|mortgage/i.test(x.src.type || '');
   while (ds.some(x => x.bal > 0.005) && m < MAX) {
     m++;
@@ -335,7 +339,7 @@ function simulate(debts, budget, strategy, opts = {}) {
     const order = ds.filter(x => x.bal > 0.005).sort(cmp(dISO));
     if (!opts.minsOnly) for (const x of order) { if (avail <= 0) break; const p = pay(x, avail, dISO); avail -= p; if (m === 1) x.paid1 += p; }
     for (const x of ds) if (x.bal <= 0.005 && x.month === null) { x.bal = 0; x.month = m; }
-    series.push({ date, total: r2(sum(ds, x => x.bal)), paid: opts.minsOnly ? undefined : r2(avail0 - Math.max(0, avail)) });
+    series.push({ date, total: r2(sum(ds, x => x.bal)), paid: opts.minsOnly ? undefined : r2(avail0 - Math.max(0, avail)), ...(opts.trackSub ? { sub: r2(((ds.find(x => x.id === opts.trackSub[0]) || { subs: [] }).subs.find(y => y.id === opts.trackSub[1]) || { bal: 0 }).bal) } : {}) });
     // Stop early if it is clearly never going to clear (balance growing after a year)
     if (m > 24 && series[m].total >= series[m - 12].total) { m = MAX; break; }
   }
@@ -1742,12 +1746,25 @@ function extraIdeasHTML(pl) {
   const rows = ideas.map(x => ({ ...x, s: plan(x.amount) })).filter(x => !x.s.never).sort((a, b) => b.amount - a.amount).slice(0, 5);
   return `<h3>Where the extra could come from</h3><ul class="list">${rows.map(x => `<li data-act="boost-try" data-v="${x.amount}"><span class="emoji">${x.icon}</span><div class="grow"><div class="small">${x.text}</div><div class="tiny muted">${money(x.amount, true)} a month (${x.how}) → <b class="good">${monthsText(Math.max(0, pl.months - x.s.months))} sooner, ${money(pl.totalInterest - x.s.totalInterest, true)} less interest</b></div></div><span class="link small">Try</span></li>`).join('')}</ul>`;
 }
+// what's left of one deal's balance when it ends, paying `pay` a month on that card (the lender takes the highest rate first)
+function subLeftAt(d, x, pay) {
+  if (!x.id) return Math.max(0, r2(Number(d.balance) - pay * Math.max(1, Math.round(daysBetween(todayISO(), x.until) / 30.4))));
+  const months = Math.max(1, Math.ceil(daysBetween(todayISO(), x.until) / 30.4));
+  const sm = simulate([d], pay, 'avalanche', { maxMonths: months + 1, trackSub: [d.id, x.id], noPaidNow: false });
+  const row = [...sm.series].reverse().find(r => r.sub != null && iso(r.date) <= x.until) || sm.series[sm.series.length - 1];
+  return row && row.sub != null ? row.sub : 0;
+}
+function subNeed(d, x) {
+  let lo = 1, hi = Number(d.balance) + 1;
+  for (let i = 0; i < 25 && hi - lo > 1; i++) { const mid = (lo + hi) / 2; if (subLeftAt(d, x, mid) <= 1) hi = mid; else lo = mid; }
+  return Math.ceil(hi / 5) * 5;
+}
 // cheaper ways to owe the same money: 0% balance transfers, promos ending, one consolidation loan
 function interestIdeasHTML(pl, budget) {
   const ad = activeDebts(), today = todayISO(), out = [];
   for (const { d, x } of dealsEnding(150)) {
     const months = Math.max(1, Math.round(daysBetween(today, x.until) / 30.4));
-    out.push(`<li data-act="debt-detail" data-id="${d.id}"><span class="emoji">⏰</span><div class="grow small"><b>${money(x.bal, true)}</b> on <b>${esc(d.name)}</b> at ${x.promo}% ends ${dealEndText(d, x)}, then it goes up to <b class="bad">${x.after}%</b>. ${(() => { const need = r2(x.bal / months), now = (pl.per[d.id] || {}).first || plannedPayment(d), more = r2(need - now); return more > 1 ? `To clear that part in time you'd need about <b>${money(need, true)} a month</b> on ${esc(d.name)} (your plan puts ${money(now, true)} there now). If that's too much, move what's left to another 0% deal before it ends.` : `Your plan already clears it in time.`; })()}</div></li>`);
+    out.push(`<li data-act="debt-detail" data-id="${d.id}"><span class="emoji">⏰</span><div class="grow small"><b>${money(x.bal, true)}</b> on <b>${esc(d.name)}</b> at ${x.promo}% ends ${dealEndText(d, x)}, then it goes up to <b class="bad">${x.after}%</b>. ${(() => { const now = (pl.per[d.id] || {}).first || plannedPayment(d), left = subLeftAt(d, x, now), need = left > 1 ? subNeed(d, x) : now, more = left > 1 ? r2(need - now) : 0; return more > 1 ? `To clear that part in time you'd need about <b>${money(need, true)} a month</b> on ${esc(d.name)} (your plan puts ${money(now, true)} there now). If that's too much, move what's left to another 0% deal before it ends.` : `Your plan already clears it in time.`; })()}</div></li>`);
   }
   if (!pl.never) for (const d of ad) {
     const rate = rateOn(d, today);
@@ -3815,7 +3832,7 @@ function forecast(a, days = 60, opts = {}) {
   for (const x of stillMissed(a)) push(x.date, -x.amount, x.name, x.kind, x.ref);
   for (const db of activeDebts()) if (payAccOf(db) === a.id && db.payDay) {
     for (const d of debtDates(db, from, end)) {
-      if (d <= soon && debtPaidNear(db, d)) continue;
+      if (d <= soon && debtPaidNear(db, d, a)) continue;
       push(d, -Math.min(plannedPayment(db), db.balance), `${db.name} payment`, 'debt', { act: 'debt-form', id: db.id });
     }
   }
