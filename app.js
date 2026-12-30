@@ -224,6 +224,10 @@ function applyDebtPayment(d, amount, date, batch, key) {
   // the same statement line seen again; or a payment you logged by hand (no line behind it) a few days either side
   const acc = k => String(k || '').split('|')[0];
   if ((d.log || []).some(l => l.kind === 'payment' && key && (l.key === key || l.twin === key))) return false;
+  if (key && acc(key) !== 'typed') {
+    const guess = (d.log || []).find(l => l.kind === 'payment' && acc(l.key) === 'typed' && !l.twin && Math.abs(daysBetween(l.date, date)) <= 5);
+    if (guess) { setDebtBalance(d, r2((Number(d.balance) || 0) + guess.amount)); d.log = d.log.filter(l => l !== guess); }
+  }
   const twin = (d.log || []).find(l => l.kind === 'payment' && !l.twin && (!l.key || !key || acc(l.key) !== acc(key)) && Math.abs(l.amount - amount) < 0.01 && Math.abs(daysBetween(l.date, date)) <= 5);
   if (twin) { if (key) twin.twin = key; return false; }
   setDebtBalance(d, r2((Number(d.balance) || 0) - amount));
@@ -557,8 +561,12 @@ function openSheet(html, onOpen) {
   document.body.style.overflow = 'hidden';
   if (onOpen) onOpen($('.sheet-panel', s));
 }
+function settleTyped(only) {
+  for (const a of state.accounts) if (a.anchor && a.anchor.ask && (only ? a.id === only : !(ui.askTyped || []).includes(a.id))) { delete a.anchor.ask; finishTyped(a); save(); }
+}
 function closeSheet(fromPop) {
   if ($('#sheet').hidden) return;
+  if (ui.askSheet) { const id = ui.askSheet; ui.askSheet = null; setTimeout(() => { settleTyped(id); render(); }, 0); }
   $('#sheet').hidden = true; document.body.style.overflow = ''; ui.sheet = null;
   if (!fromPop && history.state && history.state.sheet) history.back();
 }
@@ -1350,6 +1358,7 @@ function askTypedSheet() {
   openSheet(`<h2>Quick check: ${esc(a.name)}</h2><p class="small" style="margin-top:0">So your numbers are right, tick what's already in the ${money(a.anchor.amount, true)} you typed.</p>
     ${a.anchor.ask.map((x, i) => `<label class="check"><input type="checkbox" class="askT" data-i="${i}" ${x.yes ? 'checked' : ''}><span>${x.kind === 'in' ? `<b class="good">+${money(x.amount, true)}</b> ${esc(x.name)} has come in` : `<b>${money(x.amount, true)}</b> ${esc(x.name)} has gone out`}<br><span class="small muted">Due ${fmtDay(x.date)}</span></span></label>`).join('')}
     <button class="btn primary block" data-act="ask-typed" data-id="${esc(a.id)}">That's right</button>`);
+  ui.askSheet = a.id;
 }
 const pendingFor = (a, bal, left) => {
   const keys = missedPayments().filter(m => m.account === a.id).map(m => m.key), recent = recentUnseen(a);
@@ -1633,7 +1642,7 @@ function unapplyDebtLines(pred) {
       if (l.kind === 'payment' && l.auto && !(keepLs && l.date <= keepLs)) setDebtBalance(d, r2((Number(d.balance) || 0) + l.amount));
       if (l.kind === 'charge') setDebtBalance(d, r2(Math.max(0, (Number(d.balance) || 0) - l.amount)));
       if (l.kind === 'interest' && l.auto && l.est) setDebtBalance(d, r2(Math.max(0, (Number(d.balance) || 0) - l.interest)));
-      if (l.kind === 'statement' && l.applied && l.prevBalance != null) { d.log = d.log.filter(x => !(x.kind === 'interest' && x.est && !pred(x))); delete d.accruedTo; setDebtBalance(d, l.prevBalance); }
+      if (l.kind === 'statement' && l.applied && l.prevBalance != null) { d.log = d.log.filter(x => !(x.kind === 'interest' && x.est && !pred(x))); delete d.accruedTo; setDebtBalance(d, l.prevBalance); if ('prevMin' in l && l.min != null) { if (l.prevMin != null) d.minPayment = l.prevMin; else delete d.minPayment; } }
     }
     d.log = d.log.filter(l => !pred(l));
   }
@@ -1695,8 +1704,9 @@ function moveImport(id, to) {
   if (dd) applyCardLines(dd, state.txns.filter(t => t.batch === id).sort((a, b) => a.date.localeCompare(b.date)), id);
   if (dd && stmtLog) {
     const newest = isNewestStatement(dd, stmtLog.date), before = r2(dd.balance - estIn(dd));
-    if (newest) { setDebtBalance(dd, balanceAfterStatement(dd, stmtLog.date, stmtLog.balance)); dd.startBalance = Math.max(dd.startBalance || 0, stmtLog.balance); }
-    dd.log.push({ id: uid(), date: stmtLog.date, kind: 'statement', balance: stmtLog.balance, interest: stmtLog.interest, batch: id, applied: newest, prevBalance: before });
+    const prevMin = dd.minPayment;
+    if (newest) { setDebtBalance(dd, balanceAfterStatement(dd, stmtLog.date, stmtLog.balance)); dd.startBalance = Math.max(dd.startBalance || 0, stmtLog.balance); if (stmtLog.min != null) dd.minPayment = stmtLog.min; }
+    dd.log.push({ id: uid(), date: stmtLog.date, kind: 'statement', balance: stmtLog.balance, interest: stmtLog.interest, batch: id, applied: newest, prevBalance: before, min: stmtLog.min, prevMin });
   }
   if (!isDebtId(to)) for (const t of state.txns.filter(t => t.batch === id && t.debtId && t.catId === 'debtpay' && t.amount > 0)) applyDebtPayment(state.debts.find(d => d.id === t.debtId), t.amount, t.date, id, t.key);
   if (isDebtId(from) || isDebtId(to)) relinkDebtPayments();
@@ -2791,10 +2801,10 @@ function saveStmt(id) {
   const bal = r2(parseMoney($('#sBal').value)), int = r2(parseMoney($('#sInt').value)) || 0, fee = r2(parseMoney($('#sFee').value)) || 0;
   if (!(bal >= 0)) return toast('Enter the closing balance');
   const min = parseMoney($('#sMin').value), apr = parseMoney($('#sApr').value);
-  const sd = $('#sDate').value || todayISO(), newest = isNewestStatement(d, sd), before = r2(d.balance - estIn(d));
+  const sd = $('#sDate').value || todayISO(), newest = isNewestStatement(d, sd), before = r2(d.balance - estIn(d)), prevMin0 = d.minPayment;
   if (newest) { setDebtBalance(d, balanceAfterStatement(d, sd, bal)); d.startBalance = Math.max(d.startBalance || 0, bal); if (min >= 0) d.minPayment = r2(min); }
   if (apr >= 0) d.apr = apr;
-  d.log.push({ id: uid(), date: sd, kind: 'statement', balance: bal, interest: r2(int + fee) || undefined, applied: newest, prevBalance: before });
+  d.log.push({ id: uid(), date: sd, kind: 'statement', balance: bal, interest: r2(int + fee) || undefined, applied: newest, prevBalance: before, min: min >= 0 ? r2(min) : undefined, prevMin: prevMin0 });
   save(); closeSheet(); render(); toast(newest ? 'Statement logged' : 'Older statement logged: your newer balance is kept');
 }
 
@@ -3801,14 +3811,14 @@ function commitImport() {
   }
   let logged = false;
   if (debt && meta && meta.newBalance != null && $('#impLogStmt') && $('#impLogStmt').checked) {
-    const sd = meta.statementDate || meta.lastDate || todayISO(), newest = isNewestStatement(debt, sd), before = r2(debt.balance - estIn(debt));
+    const sd = meta.statementDate || meta.lastDate || todayISO(), newest = isNewestStatement(debt, sd), before = r2(debt.balance - estIn(debt)), prevMin = debt.minPayment;
     if (newest) {
       setDebtBalance(debt, balanceAfterStatement(debt, sd, meta.newBalance)); debt.startBalance = Math.max(debt.startBalance || 0, r2(meta.newBalance));
       if (meta.minPayment) debt.minPayment = meta.minPayment;
     }
     if (meta.card && !debt.last4) debt.last4 = meta.card;
     if (meta.apr != null && !debt.apr) debt.apr = meta.apr;
-    debt.log.push({ id: uid(), date: sd, kind: 'statement', balance: r2(meta.newBalance), interest: (meta.interest != null ? meta.interest : intT) || undefined, batch, applied: newest, prevBalance: before });
+    debt.log.push({ id: uid(), date: sd, kind: 'statement', balance: r2(meta.newBalance), interest: (meta.interest != null ? meta.interest : intT) || undefined, batch, applied: newest, prevBalance: before, min: meta.minPayment || undefined, prevMin });
     logged = true;
   }
   if (debt && !logged) {
@@ -4732,9 +4742,6 @@ const actions = {
   'who-me': el => { const k = el.dataset.id; state.settings.ownNames = [...new Set([...(state.settings.ownNames || []), k])];
     for (const t of state.txns) if (t.askWho === k) {
       t.catId = 'transfer'; delete t.askWho; t.userCat = true;
-      // the same money arriving in another of your accounts (e.g. a household account in someone else's name): both sides are a move
-      const x = state.txns.find(y => y.account !== t.account && acct(y.account) && !y.pairedWith && Math.abs(y.amount + t.amount) < 0.005 && Math.abs(daysBetween(y.date, t.date)) <= 3);
-      if (x && !t.pairedWith) { x.catId = 'transfer'; x.pairedWith = t.id; t.pairedWith = x.id; x.userCat = true; }
     } save(); closeSheet(); render(); toast('Got it: counted as your own money moving'); },
   'who-other': el => { const k = el.dataset.id; state.settings.otherNames = [...new Set([...(state.settings.otherNames || []), k])]; for (const t of state.txns) if (t.askWho === k) delete t.askWho; save(); closeSheet(); render(); toast('Got it'); },
   'transfer-to': el => transferSheet(state.accounts.find(a => a.id !== el.dataset.id && ['current', 'savings'].includes(a.type))?.id || state.accounts.find(a => a.id !== el.dataset.id)?.id, el.dataset.id),
@@ -5223,7 +5230,8 @@ function resortOther() {
   }
   state.settings.resort = RESORT_VERSION; save(); return n;
 }
-function afterOpen() { if (!appLocked() && !ui.imp && state.accounts.concat(state.debts).some(x => x.pendingImport)) { dropPendingNew(); for (const x of state.accounts.concat(state.debts)) delete x.pendingImport; save(); }
+function afterOpen() {
+  if (!appLocked() && !(ui.askTyped || []).length) settleTyped(); if (!appLocked() && !ui.imp && state.accounts.concat(state.debts).some(x => x.pendingImport)) { dropPendingNew(); for (const x of state.accounts.concat(state.debts)) delete x.pendingImport; save(); }
   if (!appLocked() && (repairData() | repairData3() | repairData4() | resortOther() | rollRenewals())) { save(); render(); } if (NATIVE) { if (takeNativeNotes()) render(); takeNativeShared(); } if (pendingShare) takeSharedFiles(); else if (pendingPay) { const t = pendingPay; pendingPay = ''; takePaymentText(t); } else if (pendingAdd) { pendingAdd = false; quickAdd(); } }
 if (localStorage.getItem(ENC)) showLock();
 else { render(); afterOpen(); }
