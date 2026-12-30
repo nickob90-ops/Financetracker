@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 21;
+const APP_VERSION = 22;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -100,7 +100,7 @@ function migrate(s) {
   s.settings = { ...d.settings, ...(s.settings || {}) };
   s.categories = Array.isArray(s.categories) && s.categories.length ? s.categories : d.categories;
   for (const c of d.categories) if (SYSTEM_CATS.includes(c.id) && !s.categories.find(x => x.id === c.id)) s.categories.push(c);
-  s.txns = s.txns || []; s.debts = s.debts || []; s.rules = s.rules || []; s.skips = Array.isArray(s.skips) ? s.skips : [];
+  s.txns = s.txns || []; s.debts = s.debts || []; s.rules = s.rules || []; s.skips = Array.isArray(s.skips) ? s.skips : []; s.paydays = s.paydays && typeof s.paydays === 'object' ? s.paydays : {};
   s.bills = s.bills || []; s.incomes = s.incomes || []; s.inbox = s.inbox || []; s.imports = s.imports || []; s.pots = s.pots || [];
   const tr = s.categories.find(c => c.id === 'transfer'); if (tr && tr.name === 'Transfers (ignored)') tr.name = 'Moving money';
   if (!Array.isArray(s.accounts) || !s.accounts.length) s.accounts = d.accounts;
@@ -259,8 +259,8 @@ function debtDates(db, from, to) {
 // a payment to this debt seen on (or a few days around) a due date
 function debtPaidNear(db, d) {
   const lo = addDaysISO(d, -7), hi = addDaysISO(d, 7);
-  if ((db.log || []).some(l => l.kind === 'payment' && l.date >= lo && l.date <= hi)) return true;
-  return state.txns.some(t => t.amount > 0 && t.date >= lo && t.date <= hi && (t.debtId === db.id || (t.catId === 'debtpay' && !t.debtId && debtTxnMatch(db, t))));
+  if ((db.log || []).some(l => l.kind === 'payment' && !l.extra && l.date >= lo && l.date <= hi)) return true;
+  return state.txns.some(t => t.amount > 0 && !t.extra && t.date >= lo && t.date <= hi && (t.debtId === db.id || (t.catId === 'debtpay' && !t.debtId && debtTxnMatch(db, t))));
 }
 const debtTxnMatch = (db, t) => { const D = `${t.desc || ''} ${t.note || ''}`.toUpperCase(), w = lenderWord(db); return (w && hasWord1(D, w)) || hasWord1(D, db.name) || (db.last4 && D.includes(String(db.last4))); };
 // the least you must pay: the minimum, or for a fixed loan payment, that payment
@@ -581,6 +581,8 @@ function viewHome() {
   }
   out += `</div>`;
 
+  if (paydayDue()) out += `<div class="card tap" data-act="payday"><div class="row between"><div class="grow"><b>💷 Payday: give every pound a job</b><div class="small muted">Bills, debts and everyday spending sorted before it drifts. About 2 minutes.</div></div><span class="chev">›</span></div></div>`;
+  if (reviewDue()) out += `<div class="card tap" data-act="review"><div class="row between"><div class="grow"><b>📊 How last month went</b><div class="small muted">Spending against your limits, interest paid, and what to do with anything left over.</div></div><span class="chev">›</span></div></div>`;
   out += setupCard(false);
   // 2. Things that need you
   const needs = needsYou();
@@ -822,6 +824,130 @@ function fiveYearsHTML() {
     <table class="data"><tr><th></th><th class="n">You owe</th><th class="n">Saved</th><th class="n">Overall</th></tr>${rows.map(r => `<tr><td>${r.l}${r.when ? `<div class="tiny muted">${r.when}</div>` : ''}</td><td class="n ${r.owe > 0 ? 'bad' : ''}">${money(r.owe || 0, true)}</td><td class="n good">${money(r.saved, true)}</td><td class="n ${r.net < 0 ? 'bad' : 'good'}"><b>${r.net < 0 ? '−' : ''}${money(Math.abs(r.net), true)}</b></td></tr>`).join('')}</table>
     ${freeDate ? `<p class="small" style="margin-bottom:0">Once you're debt-free in <b>${fmtMonth(freeDate)}</b>, keep paying the ${money(f.pay, true)} a month, but to yourself.${ef > 0 && efMonths != null ? ` An emergency fund of about <b>${money(ef, true)}</b> (3 months of bills and everyday spending) would take about ${monthsText(efMonths)} after that.` : ''}</p>` : ''}
     <p class="tiny muted" style="margin-bottom:0">Assumes your plan stays the same and doesn't count interest earned on savings. Update balances now and then to see if you're ahead.</p></div>`;
+}
+
+/* ---------- payday: give every pound a job, with a checklist that resets each payday ---------- */
+const mainIncome = () => [...(myIncomes().length ? myIncomes() : state.incomes)].sort((a, b) => perMonth(b) - perMonth(a))[0] || null;
+const paydayKey = () => periodFor(0).start;
+const paydayRec = () => { state.paydays = state.paydays || {}; return state.paydays[paydayKey()] || (state.paydays[paydayKey()] = { checks: {} }); };
+// the debt your plan would put extra money on first
+function nextDebtTarget() {
+  const ad = activeDebts(); if (!ad.length) return null;
+  if (state.settings.strategy === 'snowball') return [...ad].sort((a, b) => a.balance - b.balance)[0];
+  const six = (() => { const d = new Date(); d.setMonth(d.getMonth() + 6); return iso(d); })();
+  return [...ad].sort((a, b) => Math.max(rateOn(b, todayISO()), rateOn(b, six)) - Math.max(rateOn(a, todayISO()), rateOn(a, six)) || a.balance - b.balance)[0];
+}
+// everyday spending still to fund before payday: what's left of your limits, or what you usually spend
+function everydayNeed(days) {
+  const p = periodFor(0), lim = flexLimits();
+  if (lim.length) return { amount: r2(Math.max(0, sum(lim, c => Math.max(0, c.budget - catSpent(c.id, p.start, p.end))))), from: 'limits' };
+  const p1 = periodFor(-1), p3 = periodFor(-3), perDay = sum(everydayTx(p3.start, p1.end), t => t.amount) / Math.max(1, daysBetween(p3.start, p1.end) + 1);
+  return { amount: r2(perDay * days), from: 'usual' };
+}
+function paydayPlan() {
+  const sts = safeToSpend(); if (!sts) return null;
+  const ev = everydayNeed(sts.days), spare = r2(sts.safe - ev.amount);
+  const groups = { bill: 0, debt: 0, move: 0 };
+  for (const e of sts.events) if (e.amount < 0) groups[e.kind === 'debt' ? 'debt' : e.kind === 'move' ? 'move' : 'bill'] += -e.amount;
+  return { sts, ev, spare, groups, target: nextDebtTarget() };
+}
+function paydayDue() {
+  const inc = mainIncome(), p = periodFor(0), today = todayISO(), rec = (state.paydays || {})[paydayKey()];
+  if (rec && (rec.done || rec.dismissed)) return false;
+  const arrived = inc && state.txns.some(t => incomeTxnMatch(inc, t) && t.date >= addDaysISO(today, -6) && t.date <= today);
+  return !!(arrived || daysBetween(p.start, today) <= 3) && !!safeToSpend();
+}
+function paydaySheet(prefill) {
+  const pp = paydayPlan(); if (!pp) return toast('Set your current account balance first');
+  const rec = paydayRec(), { sts, ev, spare, groups, target } = pp;
+  const amt = prefill != null ? prefill : rec.extra ? rec.extra.amount : Math.max(0, Math.floor(spare / 5) * 5);
+  const debtOpts = activeDebts().map(d => `<option value="${d.id}" ${(rec.extra ? rec.extra.debtId : target && target.id) === d.id ? 'selected' : ''}>${esc(d.name)} (${rateOn(d, todayISO())}%)</option>`).join('');
+  const row = (l, v, cls = '') => `<tr><td>${l}</td><td class="n ${cls}">${v}</td></tr>`;
+  const checks = paydayChecks();
+  openSheet(`<h2>💷 Payday plan</h2>
+    <p class="small muted" style="margin-top:0">Every pound gets a job before it can drift away. Until ${esc(fmtDay(sts.pay.date))} (${sts.days} days).</p>
+    <table class="data">
+      ${row('In your account now', money(sts.have))}
+      ${sts.inn ? row('+ Still to come in', '+' + money(sts.inn), 'good') : ''}
+      ${groups.bill ? row('− Bills due before then', '−' + money(groups.bill)) : ''}
+      ${groups.debt ? row('− Card and loan payments', '−' + money(groups.debt)) : ''}
+      ${groups.move ? row('− Money you move (joint, savings)', '−' + money(groups.move)) : ''}
+      ${sts.buffer ? row('− Safety buffer', '−' + money(sts.buffer)) : ''}
+      ${sts.timing ? row('− Held back for timing', '−' + money(sts.timing)) : ''}
+      <tr><td><b>Free until payday</b></td><td class="n"><b>${money(sts.safe)}</b></td></tr>
+      ${row(`− Everyday spending (${ev.from === 'limits' ? "what's left of your limits" : 'what you usually spend'})`, '−' + money(ev.amount))}
+      <tr><td><b>${spare >= 0 ? 'No job yet' : 'Short by'}</b></td><td class="n"><b class="${spare >= 0 ? 'good' : 'bad'}">${money(Math.abs(spare))}</b></td></tr></table>
+    ${spare < 0 ? `<p class="small bad">Your everyday spending would leave you ${money(-spare, true)} short before payday. Lower a limit in Budget, or keep a close eye on “Today”.</p>` : ''}
+    ${activeDebts().length ? `<h3>Put some on your debts</h3>
+      <div class="field-row"><label class="field"><span>Extra payment (£)</span><input type="text" inputmode="decimal" id="pdAmt" value="${amt ? amt : ''}" placeholder="0" data-change="pd-amt"></label>
+      <label class="field"><span>To</span><select id="pdDebt" data-change="pd-amt">${debtOpts}</select></label></div>
+      <div id="pdImpact" class="small" style="margin:-4px 0 8px">${debtInstead(amt)}</div>
+      <p class="tiny muted" style="margin-top:0">${target ? `Your plan puts extra money on <b>${esc(target.name)}</b> first${state.settings.strategy === 'snowball' ? ' (smallest balance)' : ' (dearest interest)'}.` : ''} Make the payment in your banking app, then tick it below.</p>` : ''}
+    <h3>This payday's checklist</h3>
+    <ul class="list checklist">${checks.map(c => `<li data-act="pd-check" data-k="${c.k}"><span class="emoji">${c.done ? '✅' : '⬜'}</span><div class="grow small">${c.html}</div></li>`).join('')}</ul>
+    <button class="btn primary block" data-act="pd-done">Done for this payday</button>`);
+}
+function paydayChecks() {
+  const rec = paydayRec(), out = [];
+  const amt = rec.extra ? rec.extra.amount : 0, d = rec.extra && state.debts.find(x => x.id === rec.extra.debtId);
+  if (activeDebts().length) out.push({ k: 'extra', done: !!(rec.extra && rec.extra.paid), html: rec.extra && rec.extra.amount ? `Pay <b>${money(amt)}</b> extra to <b>${esc(d ? d.name : 'your debt')}</b>${rec.extra.paid ? ' · taken off what you owe' : ''}` : 'Pay something extra off a debt (set the amount above)' });
+  for (const { t, inc } of pendingAllocs()) out.push({ k: 'alloc:' + t.id, done: false, html: `Move ${allocPlan(inc, -t.amount).map(p => `${money(p.amount)} to ${esc(accountName(p.to))}`).join(' and ')} from ${esc(inc.name)}` });
+  const checkedToday = spendingAccounts().every(a => a.checked === todayISO() || (a.anchor && a.anchor.date === todayISO()));
+  out.push({ k: 'bal', done: checkedToday || !!rec.checks.bal, html: 'Check your balances match the banking app' });
+  out.push({ k: 'limits', done: !!rec.checks.limits, html: 'Look over your spending limits for the month' });
+  return out;
+}
+function paydayCheck(k) {
+  const rec = paydayRec();
+  if (k === 'extra') {
+    const amt = r2(parseMoney(($('#pdAmt') || {}).value || '')), debtId = ($('#pdDebt') || {}).value;
+    if (rec.extra && rec.extra.paid) return toast('Already ticked off');
+    if (!(amt > 0) || !debtId) return toast('Put the extra amount in first');
+    const d = state.debts.find(x => x.id === debtId), from = mainAccount();
+    if (!d) return;
+    // record the payment: it comes off the debt now, and a later statement won't count it again
+    state.txns.push({ id: uid(), date: todayISO(), amount: amt, catId: 'debtpay', debtId, note: `Extra payment to ${d.name}`, desc: '', source: 'manual', extra: true, account: from ? from.id : defaultAccountId(), created: Date.now() });
+    setDebtBalance(d, d.balance - amt); d.log.push({ id: uid(), date: todayISO(), kind: 'payment', amount: amt, balance: d.balance, extra: true });
+    rec.extra = { amount: amt, debtId, paid: true };
+    save(); paydaySheet(); toast(`${money(amt, true)} off ${d.name} 🎉`); render(); return;
+  }
+  if (k.startsWith('alloc:')) { const id = k.slice(6), t = state.txns.find(x => x.id === id); if (t) { t.allocated = true; save(); } paydaySheet(); render(); return; }
+  if (k === 'bal') { closeSheet(); balancesSheet(); return; }
+  if (k === 'limits') { rec.checks.limits = true; save(); closeSheet(); setTab('budget'); return; }
+}
+
+/* ---------- how last month went ---------- */
+function monthReview(offset = -1) {
+  const pv = periodFor(offset), pv2 = periodFor(offset - 1);
+  const cats = spendCats().filter(c => flexCat(c.id)).map(c => ({ c, sp: catSpent(c.id, pv.start, pv.end), was: catSpent(c.id, pv2.start, pv2.end) })).filter(x => x.sp > 0 || x.c.budget > 0);
+  const everyday = r2(sum(everydayTx(pv.start, pv.end), t => t.amount)), everydayWas = r2(sum(everydayTx(pv2.start, pv2.end), t => t.amount));
+  const limits = r2(sum(flexLimits(), c => c.budget)), limSpent = r2(sum(flexLimits(), c => catSpent(c.id, pv.start, pv.end)));
+  const inP = x => x.date >= pv.start && x.date <= pv.end;
+  let interest = 0;
+  for (const d of state.debts) interest += Math.max(sum(state.txns.filter(t => t.account === d.id && t.catId === 'interest' && inP(t)), t => t.amount), sum((d.log || []).filter(l => l.interest && inP(l)), l => l.interest));
+  interest += sum(state.txns.filter(t => !isDebtId(t.account) && t.catId === 'interest' && inP(t) && inScope(t, 'mine')), t => t.amount);
+  const paidDebts = r2(sum(state.txns.filter(t => t.catId === 'debtpay' && t.amount > 0 && inP(t) && inScope(t, 'mine')), t => t.amount));
+  const skipped = r2(sum((state.skips || []).filter(inP), x => x.amount));
+  const own = state.txns.filter(t => inP(t) && inScope(t, 'mine') && !isDebtId(t.account) && t.source === 'import').map(t => t.date).sort();
+  const any = own.length >= 5 && own[0] <= addDaysISO(pv.start, 7) && own[own.length - 1] >= addDaysISO(pv.end, -7);
+  return { pv, cats, everyday, everydayWas, limits, limSpent, interest: r2(interest), paidDebts, skipped, any, under: r2(limits - limSpent) };
+}
+function reviewDue() {
+  const p = periodFor(0), r = monthReview(-1);
+  return r.any && daysBetween(p.start, todayISO()) <= 10 && state.settings.reviewSeen !== r.pv.start;
+}
+function reviewSheet() {
+  const r = monthReview(-1), pct = (a, b) => b > 0 ? Math.round(Math.abs(a - b) / b * 100) : null;
+  const line = (a, b) => { const d = r2(a - b); if (Math.abs(d) < 5 || !b) return ''; return `<span class="${d < 0 ? 'good' : 'bad'}">${d < 0 ? '↓' : '↑'} ${money(Math.abs(d), true)}${pct(a, b) <= 400 ? ` (${pct(a, b)}%)` : ''}</span>`; };
+  const target = nextDebtTarget();
+  openSheet(`<h2>📊 How ${esc(r.pv.label)} went</h2>
+    <div class="row between"><div><div class="muted small">Everyday spending</div><div class="big-num num">${money(r.everyday, true)}</div></div><div class="right small">${r.everydayWas ? `${line(r.everyday, r.everydayWas)}<div class="tiny muted">vs ${money(r.everydayWas, true)} the month before</div>` : ''}</div></div>
+    ${r.limits ? `<p class="small" style="margin:8px 0">${r.under >= 0 ? `✅ You stayed <b class="good">${money(r.under, true)} under</b> your limits.` : `⚠️ You went <b class="bad">${money(-r.under, true)} over</b> your limits.`}</p>` : ''}
+    <table class="data">${r.cats.sort((a, b) => b.sp - a.sp).map(x => `<tr><td>${x.c.emoji} ${esc(x.c.name)}${x.c.budget ? ` <span class="tiny muted">/ ${money(x.c.budget, true)}</span>` : ''}</td><td class="n ${x.c.budget && x.sp > x.c.budget ? 'bad' : ''}">${money(x.sp, true)}</td><td class="n tiny">${line(x.sp, x.was)}</td></tr>`).join('')}</table>
+    ${activeDebts().length || r.paidDebts ? `<h3>Your debts</h3><p class="small" style="margin-top:0">You paid <b>${money(r.paidDebts, true)}</b> to cards and loans${r.interest ? `, and <b class="bad">${money(r.interest, true)}</b> went on interest` : ''}${r.interest > 0 && r.paidDebts > r.interest ? `, so you owe about <b class="good">${money(r.paidDebts - r.interest, true)} less</b>` : ''}.</p>` : ''}
+    ${r.skipped ? `<p class="small">💪 You skipped <b class="good">${money(r.skipped, true)}</b> of buys.</p>` : ''}
+    ${r.under > 10 && target ? `<div class="banner small">💡 The ${money(r.under, true)} you didn't spend could go on <b>${esc(target.name)}</b>. ${debtInstead(r.under)}</div><button class="btn primary block" data-act="review-to-debt" data-a="${Math.floor(r.under)}">Put ${money(Math.floor(r.under), true)} on ${esc(target.name)}</button>` : ''}
+    <button class="btn block" style="margin-top:8px" data-act="review-done">Got it</button>`);
 }
 
 function comingUp(days) {
@@ -3330,6 +3456,7 @@ function viewPlan() {
       ${m.potIn ? ` ${m.ins.filter(x => x.pot).map(x => esc(x.name)).join(' and ')} (${money(m.potIn, true)} a month) isn't counted, because it's set aside in ${m.pots.filter(p => p.incomeId).map(p => esc(p.name)).join(' and ')}.` : ''}
       Not counted as your money.</p></div>`;
   }
+  out += `<div class="btn-row" style="margin:0 0 14px"><button class="btn" data-act="payday">💷 Payday plan</button><button class="btn" data-act="review">📊 Last month</button></div>`;
   out += yearAheadHTML() + savingUpHTML() + fiveYearsHTML();
   out += `<h2 class="section">Money coming in</h2><div class="card">` +
     (state.incomes.length ? state.incomes.map(incomeRow).join('') : `<p class="small muted" style="margin-top:0">Salary, Child Benefit and so on. Say where each should go (e.g. Child Benefit → Kids savings) and the app reminds you to move it.</p>`) +
@@ -3575,6 +3702,12 @@ const actions = {
   missed: el => missedSheet(el.dataset.id),
   'setup-open': () => { ui.setupOpen = true; render(); },
   'make-sinking': makeSinking,
+  payday: () => paydaySheet(),
+  'pd-check': el => paydayCheck(el.dataset.k),
+  'pd-done': () => { paydayRec().done = true; save(); closeSheet(); render(); toast('Payday sorted ✓'); },
+  review: () => reviewSheet(),
+  'review-done': () => { state.settings.reviewSeen = periodFor(-1).start; save(); closeSheet(); render(); },
+  'review-to-debt': el => { state.settings.reviewSeen = periodFor(-1).start; save(); paydaySheet(+el.dataset.a); },
   'month-payday': el => { state.settings.monthStartDay = +el.dataset.d; state.settings.askedMonthStart = true; save(); closeSheet(); render(); toast('Your month now starts on payday ✓'); },
   'month-keep': () => { state.settings.askedMonthStart = true; save(); closeSheet(); },
   'missed-yes': el => settleMissed(el.dataset.id, true),
@@ -3680,6 +3813,7 @@ document.addEventListener('change', e => {
 });
 let searchTimer;
 document.addEventListener('input', e => {
+  if ((e.target.id === 'pdAmt' || e.target.id === 'pdDebt') && $('#pdImpact')) { const a = r2(parseMoney($('#pdAmt').value)); $('#pdImpact').innerHTML = debtInstead(a); const rec = paydayRec(); if (!(rec.extra && rec.extra.paid)) { rec.extra = { amount: a, debtId: $('#pdDebt').value, paid: false }; save(); } }
   if (e.target.id === 'aType' && $('#aShared') && !$('#aShared').dataset.touched) $('#aShared').checked = e.target.value === 'joint';
   if (e.target.id === 'qaType') { clearTimeout(ui.typeT); ui.typeT = setTimeout(qaTyped, 180); }
   if (e.target.id === 'xtra' || e.target.id === 'lump') updateBoost();
