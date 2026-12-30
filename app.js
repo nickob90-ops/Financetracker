@@ -727,22 +727,42 @@ function ownCover(from, to) {
   if (own.filter(t => t.date >= from && t.date <= end).length < 3) return false;
   // every account you spend from (not savings) that has statements around then must be covered on its own
   const spendAcc = id => { const a = state.accounts.find(x => x.id === id); return !a || !['savings', 'investment'].includes(a.type); };
-  const accs = [...new Set(own.filter(t => t.date >= addDaysISO(from, -40) && t.date <= end && spendAcc(t.account)).map(t => t.account))];
+  // an account you've stopped using (nothing in the month and nothing left in it) isn't needed
+  const inUse = id => { const a = state.accounts.find(x => x.id === id); if (!a) return true; if (own.some(t => t.account === id && t.date >= from && t.date <= end)) return true; return Math.abs(balanceOf(a)) > 5; };
+  const accs = [...new Set(own.filter(t => t.date >= addDaysISO(from, -40) && t.date <= end && spendAcc(t.account)).map(t => t.account))].filter(inUse);
   if (!accs.length) return false;
   const imp = {}; for (const m of state.imports || []) imp[m.id] = m;
-  return accs.every(acc => {
-    const mine = own.filter(t => t.account === acc), spans = {};
-    // each statement covers from its first line to its last (or the dates it says it covers)
-    for (const t of mine) { if (!t.batch) continue; const x = spans[t.batch] || (spans[t.batch] = { a: t.date, b: t.date }); if (t.date < x.a) x.a = t.date; if (t.date > x.b) x.b = t.date; }
-    for (const [id, x] of Object.entries(spans)) { const m = imp[id]; if (m && m.from && m.to) { if (m.from < x.a) x.a = m.from; if (m.to > x.b) x.b = m.to; } }
-    // lines with no statement record (older data): a run of dates with no gap over about two weeks
-    let cur = null, n = 0; for (const d of [...new Set(mine.filter(t => !t.batch).map(t => t.date))].sort()) { if (!cur || daysBetween(cur.b, d) > 16) { cur = { a: d, b: d }; spans[`loose${n++}`] = cur; } else cur.b = d; }
-    const list = Object.values(spans).filter(x => x.b >= addDaysISO(from, -40) && x.a <= end).sort((x, y) => x.a.localeCompare(y.a));
-    if (!list.length) return false;
-    let reach = null;
-    for (const x of list) { if (reach == null) { if (x.a > addDaysISO(from, 7)) return false; reach = x.b; continue; } if (x.a > addDaysISO(reach, 4) && x.a <= end) return false; if (x.b > reach) reach = x.b; }
-    return reach >= addDaysISO(end, -7);
-  });
+  return accs.every(acc => acctCover(acc, own.filter(t => t.account === acc), from, end).ok);
+}
+// how far one account's statements cover a month: { ok, hole (first missing stretch), reach }
+function acctCover(acc, mine, from, end) {
+  const imp = {}; for (const m of state.imports || []) imp[m.id] = m;
+  const spans = {};
+  for (const t of mine) { if (!t.batch) continue; const x = spans[t.batch] || (spans[t.batch] = { a: t.date, b: t.date }); if (t.date < x.a) x.a = t.date; if (t.date > x.b) x.b = t.date; }
+  for (const [id, x] of Object.entries(spans)) { const m = imp[id]; if (m && m.from && m.to) { if (m.from < x.a) x.a = m.from; if (m.to > x.b) x.b = m.to; } }
+  // lines with no statement record (older data): a run of dates with no gap over about two weeks
+  let cur = null, n = 0; for (const d of [...new Set(mine.filter(t => !t.batch).map(t => t.date))].sort()) { if (!cur || daysBetween(cur.b, d) > 16) { cur = { a: d, b: d }; spans[`loose${n++}`] = cur; } else cur.b = d; }
+  const list = Object.values(spans).filter(x => x.b >= addDaysISO(from, -40) && x.a <= end).sort((x, y) => x.a.localeCompare(y.a));
+  if (!list.length) return { ok: false, hole: { a: from, b: end }, reach: '' };
+  let reach = null;
+  for (const x of list) { if (reach == null) { if (x.a > addDaysISO(from, 7)) return { ok: false, hole: { a: from, b: x.a }, reach: x.b }; reach = x.b; continue; } if (x.a > addDaysISO(reach, 4) && x.a <= end) return { ok: false, hole: { a: reach, b: x.a }, reach }; if (x.b > reach) reach = x.b; }
+  // a quiet account (a few bills a month) needn't have a line in the last week: allow for its usual gap, or a balance you checked later
+  const ds = [...new Set(mine.map(t => t.date))].sort(), gaps = ds.slice(1).map((d, k) => daysBetween(ds[k], d)).sort((x, y) => x - y);
+  const usual = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0, slack = Math.min(20, Math.max(7, Math.round(usual * 1.5)));
+  const a = state.accounts.find(x => x.id === acc), an = a && a.anchor;
+  const ok = reach >= addDaysISO(end, -slack) || !!(an && an.date >= addDaysISO(end, -7) && an.date >= reach);
+  return { ok, hole: ok ? null : { a: reach, b: end }, reach };
+}
+// cards you spend on whose statements don't yet reach the end of the month (the next statement isn't out yet)
+function cardGaps(from, to) {
+  const out = [], end = to < todayISO() ? to : todayISO();
+  for (const d of state.debts) {
+    const lines = state.txns.filter(t => t.account === d.id && t.source === 'import');
+    if (!lines.some(t => t.amount > 0 && t.catId !== 'interest' && t.catId !== 'fees' && t.date >= addDaysISO(from, -40) && t.date < from)) continue; // not a card you spend on lately
+    const c = acctCover(d.id, lines, from, end);
+    if (!c.ok) out.push({ name: d.name, from: c.hole.a, to: c.hole.b, end: c.hole.b >= end });
+  }
+  return out;
 }
 const catSpent = (id, from, to) => r2(sum(state.txns.filter(t => t.catId === id && t.date >= from && t.date <= to && inScope(t, 'mine') && !(t.billId && flexCat(id))), t => t.amount));
 function dayAllowance() {
@@ -1077,7 +1097,8 @@ function monthReview(offset = -1) {
   // debts with no interest recorded this month: estimate it from the rate
   for (const d of activeDebts()) { const seen = state.txns.some(t => t.account === d.id && t.catId === 'interest' && inP(t)) || (d.log || []).some(l => l.interest && !l.est && inP(l)); if (!seen && Number(d.apr) > 0 && !subsOf(d).every(x => !x.after && x.promo === 0)) interest += sum(subsOf(d), x => x.bal * (x.promo != null && x.until && x.until >= pv.end ? x.promo : (x.after != null ? x.after : Number(d.apr))) / 1200); }
   const cardNew = r2(sum(state.txns.filter(t => isDebtId(t.account) && t.amount > 0 && inP(t) && !['interest', 'fees'].includes(t.catId) && !(d => d && /loan/i.test(d.type || ''))(state.debts.find(x => x.id === t.account))), t => t.amount));
-  return { pv, cats, everyday, everydayWas: any2 ? everydayWas : 0, any2, limits, limSpent, interest: r2(interest), paidDebts, skipped, any, under: r2(limits - limSpent), cardNew, oweLess: r2(paidDebts - interest - cardNew) };
+  const cardsMissing = cardGaps(pv.start, pv.end);
+  return { pv, cats, everyday, everydayWas: any2 ? everydayWas : 0, any2: any2 && !cardsMissing.length, limits, limSpent, interest: r2(interest), paidDebts, skipped, any, under: r2(limits - limSpent), cardNew, oweLess: r2(paidDebts - interest - cardNew), cardsMissing };
 }
 function reviewDue() {
   const p = periodFor(0), r = monthReview(-1);
@@ -1091,11 +1112,12 @@ function reviewSheet() {
   const target = nextDebtTarget();
   openSheet(`<h2>📊 How ${esc(r.pv.label)} went</h2>
     <div class="row between"><div><div class="muted small">Everyday spending</div><div class="big-num num">${money(r.everyday, true)}</div></div><div class="right small">${r.everydayWas ? `${line(r.everyday, r.everydayWas)}<div class="tiny muted">vs ${money(r.everydayWas, true)} the month before</div>` : ''}</div></div>
-    ${r.limits ? `<p class="small" style="margin:8px 0">${r.under >= 0 ? `✅ You stayed <b class="good">${money(r.under, true)} under</b> your limits.` : `⚠️ You went <b class="bad">${money(-r.under, true)} over</b> your limits.`}</p>` : ''}
+    ${r.cardsMissing.length ? `<div class="banner small">⏳ Not complete yet: ${r.cardsMissing.map(c => c.end ? `${esc(c.name)} only goes up to ${fmtDay(c.from)}` : `${esc(c.name)} is missing ${fmtDay(c.from)} to ${fmtDay(c.to)}`).join('; ')}. Add the next card statement when it comes and these totals will go up.</div>` : ''}
+    ${r.limits && !r.cardsMissing.length ? `<p class="small" style="margin:8px 0">${r.under >= 0 ? `✅ You stayed <b class="good">${money(r.under, true)} under</b> your limits.` : `⚠️ You went <b class="bad">${money(-r.under, true)} over</b> your limits.`}</p>` : ''}
     <table class="data">${r.cats.sort((a, b) => b.sp - a.sp).map(x => `<tr><td>${x.c.emoji} ${esc(x.c.name)}${x.c.budget ? ` <span class="tiny muted">/ ${money(x.c.budget, true)}</span>` : ''}</td><td class="n ${x.c.budget && x.sp > x.c.budget ? 'bad' : ''}">${money(x.sp, true)}</td><td class="n tiny">${line(x.sp, x.was)}</td></tr>`).join('')}</table>
     ${activeDebts().length || r.paidDebts ? `<h3>Your debts</h3><p class="small" style="margin-top:0">You paid <b>${money(r.paidDebts, true)}</b> to cards and loans${r.interest ? `, and <b class="bad">${money(r.interest, true)}</b> went on interest` : ''}${r.oweLess > 5 ? `, so after interest${r.cardNew > 0.5 ? ` and ${money(r.cardNew, true)} of new card spending` : ''} you owe about <b class="good">${money(r.oweLess, true)} less</b>` : r.oweLess < -5 ? `. With interest${r.cardNew > 0.5 ? ` and ${money(r.cardNew, true)} of new card spending` : ''}, what you owe went <b class="bad">up about ${money(-r.oweLess, true)}</b>` : ''}.</p>` : ''}
     ${r.skipped ? `<p class="small">💪 You skipped <b class="good">${money(r.skipped, true)}</b> of buys.</p>` : ''}
-    ${r.under > 10 && target ? `<div class="banner small">💡 The ${money(r.under, true)} you didn't spend could go on <b>${esc(target.name)}</b>. ${debtInstead(r.under)}</div><button class="btn primary block" data-act="review-to-debt" data-a="${Math.round(r.under)}">Put ${money(Math.round(r.under), true)} on ${esc(target.name)}</button>` : ''}
+    ${r.under > 10 && target && !r.cardsMissing.length ? `<div class="banner small">💡 The ${money(r.under, true)} you didn't spend could go on <b>${esc(target.name)}</b>. ${debtInstead(r.under)}</div><button class="btn primary block" data-act="review-to-debt" data-a="${Math.round(r.under)}">Put ${money(Math.round(r.under), true)} on ${esc(target.name)}</button>` : ''}
     <button class="btn block" style="margin-top:8px" data-act="review-done">Got it</button>`);
 }
 
