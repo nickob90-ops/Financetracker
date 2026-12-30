@@ -62,6 +62,13 @@ A card can hold several balances, e.g. 0% deals that end on different dates. Edi
 4. Go to **Settings → Pages**. Under "Branch" choose `main` and `/ (root)`, then **Save**.
 5. Wait a minute or two. Your app is at `https://YOUR-USERNAME.github.io/Financetracker/` (the capital F matters).
 
+## Day to day
+
+- **Safe to spend until payday** is what's left after every bill, card and loan payment and savings move due before your next pay. Under it, **Today** shows a daily allowance, kept within your spending limits.
+- **Can I afford it?** Type a price and see what it does to your limits, today's allowance and safe-to-spend, and how much interest it would save if it went on your debts instead. Skip it and the app keeps a tally of what you've kept.
+- **How you're doing** compares this month with the same point last month (for example, "Eating out: £30 (42%) less than at this point last month") and counts no-spend days.
+- **Plan** shows the year ahead month by month, big yearly bills to save up for, and the next five years: debts falling, then the same money building savings.
+
 ## The Android app (optional) — logs Nationwide payments by itself
 
 The `android/` folder builds a small Android app (APK) that shows this same web app and adds one thing a web page can't do: it reads **Nationwide's payment notifications** in the background, silently, and keeps them for the app. Next time you open Finances they're under **Needs you → payments to check**. No MacroDroid needed.
