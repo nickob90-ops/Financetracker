@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 23;
+const APP_VERSION = 24;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -1099,10 +1099,13 @@ function moveImport(id, to) {
 }
 // the same payment imported twice from overlapping statements (e.g. a 6-month view and a monthly statement)
 function doubleImports() {
-  const out = [], seen = [];
+  const out = [], seen = [], range = {};
   const imp = state.txns.filter(t => t.source === 'import' && t.batch).sort((a, b) => a.date.localeCompare(b.date));
+  for (const t of imp) { const r = range[t.batch] || (range[t.batch] = { lo: t.date, hi: t.date }); if (t.date < r.lo) r.lo = t.date; if (t.date > r.hi) r.hi = t.date; }
+  // only where two statements cover the same days: a repeat payment either side of two statements is real
+  const inBoth = (x, t) => { const a = range[x.batch], b = range[t.batch]; return t.date >= a.lo && t.date <= a.hi && x.date >= b.lo && x.date <= b.hi; };
   for (const t of imp) {
-    const m = seen.find(x => x.account === t.account && x.batch !== t.batch && Math.abs(x.amount - t.amount) < 0.005 && Math.abs(daysBetween(x.date, t.date)) <= 2 && sameish({ note: prettyDesc(x.desc) || x.desc }, t.desc) && !out.some(o => o.m === x));
+    const m = seen.find(x => x.account === t.account && x.batch !== t.batch && inBoth(x, t) && Math.abs(x.amount - t.amount) < 0.005 && Math.abs(daysBetween(x.date, t.date)) <= 2 && sameish({ note: prettyDesc(x.desc) || x.desc }, t.desc) && !out.some(o => o.m === x));
     if (m) out.push({ t, m }); else seen.push(t);
   }
   return out;
