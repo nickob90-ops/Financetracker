@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 22;
+const APP_VERSION = 23;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -70,7 +70,7 @@ const BUILTIN_RULES = [
   [/NETFLIX|SPOTIFY|DISNEY|AMAZON PRIME|PRIME VIDEO|APPLE\.COM|ITUNES|YOUTUBE|GOOGLE ?(PLAY|ONE|STORAGE)|NOW ?TV|PLAYSTATION|XBOX|AUDIBLE|PATREON|OPENAI|CHATGPT|ANTHROPIC|CLAUDE\.AI|PUREGYM|THE GYM|GYM ?GROUP|DAZN|PARAMOUNT|CRUNCHYROLL/, 'subs'],
   [/\bTFL\b|TRAINLINE|NATIONAL RAIL|\bLNER\b|AVANTI|NORTHERN TRAINS|\bGWR\b|STAGECOACH|ARRIVA|FIRST BUS|\bUBER\b|\bBOLT\b|ADDISON LEE|PARKING|RINGGO|PAYBYPHONE|JUSTPARK|MERSEYRAIL|SCOTRAIL|TRANSPORT FOR/, 'transport'],
   [/\bSHELL\b|\bBP\b|\bESSO\b|TEXACO|\bGULF\b|JET PETROL|PETROL|\bFUEL\b|FILLING STATION|SERVICE STATION|\bMFG\b|\bEG ON THE MOVE\b|HALFORDS|KWIK ?FIT|\bDVLA\b|\bMOT\b|CAR WASH|EV CHARG|PODPOINT|INSTAVOLT/, 'fuel'],
-  [/MORTGAGE|\bRENT\b|LETTINGS?\b|ESTATE AGENT|HOUSING\b/, 'housing'],
+  [/MORTGAGE|\bRENT\b|LETTINGS?\b|ESTATE AGENT|HOUSING\b|BUILDING SOC(IETY)?\b|\bBLDG SOC\b/, 'housing'],
   [/BRITISH GAS|OCTOPUS|\bEDF\b|E\.ON|\bEON\b|\bOVO\b|SCOTTISH ?POWER|\bBULB\b|WATER|COUNCIL TAX|COUNCIL|VODAFONE|\bEE\b|\bO2\b|\bTHREE\b|GIFFGAFF|\bSKY\b|VIRGIN MEDIA|\bBT\b|TALKTALK|PLUSNET|TV LICEN|INSURANCE|\bINSURE\b|BIKESURE|ADRIAN FLUX|BENNETTS|CARROLE NASH|DEVITT|SWINTON|\bESURE\b|MORE ?TH>?AN|\bAXA\b|ZURICH|\bSAGA\b|PARISH C|AVIVA|ADMIRAL|DIRECT LINE|HASTINGS|LV=|\bLV LIFE\b|LIFE (?:INSURANCE|ASSURANCE|COVER)|LEGAL (?:&|AND) GENERAL|\b[A-Z]{1,4}DC\b|\bMBC\b|CHURCHILL|VOXI|LEBARA|LYCA|\bID MOBILE\b|COMMUNITY FIBRE|HYPEROPTIC/, 'bills'],
   [/BOOTS|SUPERDRUG|PHARMACY|DENTAL|DENTIST|OPTICIAN|SPECSAVERS|BARBER|HAIRDRESS|SALON|\bNHS\b/, 'health'],
   [/AMAZON|AMZN|EBAY|ARGOS|CHARLOTTE TILBURY|\bBTY\b|BEAUTY|COSMETIC|SEPHORA|LOOKFANTASTIC|CULT BEAUTY|PRIMARK|\bNEXT\b|ASOS|SHEIN|JD SPORTS|IKEA|CURRYS|TK ?MAXX|\bH ?& ?M\b|ZARA|MATALAN|TEMU|VINTED|DUNELM|SPORTS DIRECT|SCREWFIX|B&Q|WICKES|THE RANGE|POUNDLAND|SAVERS/, 'shopping'],
@@ -686,7 +686,9 @@ function insights() {
   const hasNow = !!upto && upto >= p.start;
   const dayN = hasNow ? daysBetween(p.start, upto) : 0, now = hasNow ? upto : p.start;
   const spentIn = (from, to) => everydayTx(from, to);
-  const anyIn = per => state.txns.some(t => t.date >= per.start && t.date <= per.end && inScope(t, 'mine') && t.amount > 0 && kindOf(t) === 'spend');
+  // a month only counts for comparing if your own statements cover it from (near) its start
+  const ownDates = state.txns.filter(t => inScope(t, 'mine') && !isDebtId(t.account) && t.amount > 0 && kindOf(t) === 'spend').map(t => t.date).sort();
+  const anyIn = per => ownDates.length > 0 && ownDates[0] <= addDaysISO(per.start, 6) && ownDates.some(d => d >= per.start && d <= per.end);
   const line = (c, a, b, when) => {
     const d = r2(a - b), pct = b > 0 ? Math.round(Math.abs(d) / b * 100) : null, less = d < 0;
     const amt = `${money(Math.abs(d), true)}${pct != null && pct <= 400 ? ` (${pct}%)` : ''}`;
@@ -1020,6 +1022,10 @@ function needsYou() {
     if (age >= 10) out.push({ icon: '🕰️', html: `<b>${esc(a.name)}</b>'s balance was last updated ${age} days ago, so “safe to spend” may be out. Check it against your banking app, or add a statement.`, act: 'setup-balances' });
   }
   if (state.accounts.filter(a => forecastable(a) && !isShared(a)).length > 1) for (const d of activeDebts().filter(d => !d.accountId && d.payDay)) out.push({ icon: '💳', html: `Which account pays <b>${esc(d.name)}</b>? The app is assuming ${esc(accountName(payAccOf(d)))}.`, act: 'debt-form', id: d.id });
+  const dbl = doubleImports();
+  if (dbl.length) out.push({ icon: '♊', html: `<b>${dbl.length} payment${dbl.length > 1 ? 's' : ''} added twice</b> from overlapping statements${(() => { const t = r2(sum(dbl.filter(x => x.t.amount > 0), x => x.t.amount)); return t ? `, adding ${money(t, true)} of spending` : ''; })()}. Remove the doubles?`, act: 'doubles' });
+  const cross = crossDoubles();
+  if (cross.length) out.push({ icon: '🔀', html: `<b>${cross.length} payment${cross.length > 1 ? 's are' : ' is'} in two accounts</b>: added by hand to one, and on another account's statement. Tidy up so each counts once.`, act: 'cross' });
   for (const d of activeDebts()) {
     const last = [d.balanceAsOf, ...(d.log || []).map(l => l.date), ...state.txns.filter(t => t.account === d.id).map(t => t.date)].filter(Boolean).sort().pop();
     if (last && daysBetween(last, todayISO()) > 45) out.push({ icon: '🧾', html: `<b>${esc(d.name)}</b>'s balance was last updated ${fmtDay(last)}. Add its latest statement, or type the balance in, so your debt-free date stays right.`, act: 'debt-detail', id: d.id });
@@ -1055,6 +1061,76 @@ function missedPayments() {
       if (!(db.settled || []).includes(d) && !debtPaidNear(db, d)) out.push({ key: `d|${db.id}|${d}`, name: `${db.name} payment`, amount: Math.min(plannedPayment(db), db.balance), date: d, account: a.id });
   }
   return out.sort((x, y) => x.date.localeCompare(y.date));
+}
+// a hand-added payment in one account that a statement for another account also shows
+function crossDoubles() {
+  const out = [], own = new Set(state.accounts.filter(a => !isDebtId(a.id)).map(a => a.id)), used = new Set();
+  const imported = state.txns.filter(t => t.source === 'import' && own.has(t.account));
+  for (const t of state.txns) {
+    if (t.source !== 'manual' || !own.has(t.account) || t.toAccount) continue;
+    const m = imported.find(x => !used.has(x.id) && x.account !== t.account && Math.abs(x.amount - t.amount) < 0.005 && Math.abs(daysBetween(x.date, t.date)) <= 4 && sameish(t, x.desc));
+    if (!m) continue;
+    // the hand-added one's own account has a statement covering that date and no such line: it's in the wrong place
+    const ownCovers = state.txns.some(x => x.source === 'import' && x.account === t.account && x.date >= addDaysISO(t.date, 2));
+    const ownHas = state.txns.some(x => x.source === 'import' && x.account === t.account && Math.abs(x.amount - t.amount) < 0.005 && Math.abs(daysBetween(x.date, t.date)) <= 4);
+    if (ownCovers && !ownHas) { used.add(m.id); out.push({ t, m }); }
+  }
+  return out;
+}
+function moveImportSheet(id) {
+  const m = state.imports.find(x => x.id === id); if (!m) return;
+  openSheet(`<h2>Move this statement</h2><p class="small muted" style="margin-top:0">${esc(m.file)}: ${m.n} transaction${m.n === 1 ? '' : 's'}, now in <b>${esc(accountName(m.accountId))}</b>. Which account is it really for? Future statements for that account will go there too.</p>
+    <label class="field"><span>Move to</span><select id="mvAcc">${accountOptions(m.accountId, { cards: true })}</select></label>
+    <button class="btn primary block" data-act="move-import-go" data-id="${m.id}">Move it</button>`);
+}
+function moveImport(id, to) {
+  const m = state.imports.find(x => x.id === id); if (!m || !to || to === m.accountId) return closeSheet();
+  const from = m.accountId;
+  for (const t of state.txns) if (t.batch === id) { t.account = to; if (t.key) t.key = t.key.replace(/^[^|]*\|/, to + '|'); if (t.toAccount === to) delete t.toAccount; }
+  m.accountId = to;
+  // the statement's account number now points at the right account
+  const src = [...state.accounts, ...state.debts].find(x => x.id === from), dst = [...state.accounts, ...state.debts].find(x => x.id === to);
+  const fps = m.fp ? [m.fp] : (src && src.ids || []).filter(() => !state.imports.some(x => x.id !== id && x.accountId === from));
+  if (src && src.ids) src.ids = src.ids.filter(f => !fps.includes(f));
+  if (dst) dst.ids = [...new Set([...(dst.ids || []), ...fps])];
+  // a balance set from this statement belongs to the other account too
+  if (src && src.anchor && src.anchor.batch === id) { if (dst && !isDebtId(to)) dst.anchor = src.anchor; delete src.anchor; }
+  save(); closeSheet(); render(); toast(`Moved to ${accountName(to)} ✓`);
+}
+// the same payment imported twice from overlapping statements (e.g. a 6-month view and a monthly statement)
+function doubleImports() {
+  const out = [], seen = [];
+  const imp = state.txns.filter(t => t.source === 'import' && t.batch).sort((a, b) => a.date.localeCompare(b.date));
+  for (const t of imp) {
+    const m = seen.find(x => x.account === t.account && x.batch !== t.batch && Math.abs(x.amount - t.amount) < 0.005 && Math.abs(daysBetween(x.date, t.date)) <= 2 && sameish({ note: prettyDesc(x.desc) || x.desc }, t.desc) && !out.some(o => o.m === x));
+    if (m) out.push({ t, m }); else seen.push(t);
+  }
+  return out;
+}
+function doublesSheet() {
+  const list = doubleImports(); if (!list.length) { closeSheet(); return toast('No doubles found'); }
+  const tot = r2(sum(list.filter(x => x.t.amount > 0), x => x.t.amount));
+  openSheet(`<h2>Added twice</h2><p class="small muted" style="margin-top:0">These are on two statements you added for the same account, probably because the statements overlap. ${tot ? `They add ${money(tot, true)} of spending that didn't happen twice.` : ''}</p>
+    <div class="card" style="padding:4px 12px;max-height:45vh;overflow:auto">${list.slice(0, 60).map(({ t }) => `<div class="row between small" style="padding:6px 0;border-bottom:1px solid var(--line)"><span class="grow">${esc(prettyDesc(t.desc) || t.desc)}<span class="tiny muted"> · ${fmtDay(t.date)} · ${esc(accountName(t.account))}</span></span><b class="num">${money(Math.abs(t.amount))}</b></div>`).join('')}${list.length > 60 ? `<p class="tiny muted">…and ${list.length - 60} more</p>` : ''}</div>
+    <button class="btn primary block" data-act="doubles-fix">Remove the ${list.length} second cop${list.length > 1 ? 'ies' : 'y'}</button><button class="btn block" style="margin-top:8px" data-act="close-sheet">Leave them</button>`);
+}
+// the biggest payments this month, so anything that isn't really spending can be marked as moving money
+function bigSpendSheet() {
+  const p = periodFor(ui.offset || 0), scope = state.accounts.some(isShared) ? (ui.scope || 'mine') : 'mine';
+  // exactly what the month's "spent" total adds up
+  const list = txnsIn(p, scope).filter(t => kindOf(t) === 'spend' && t.amount > 0).sort((a, b) => b.amount - a.amount).slice(0, 15);
+  if (!list.length) return toast('No spending this month yet');
+  openSheet(`<h2>Biggest payments · ${esc(p.label)}</h2><p class="small muted" style="margin-top:0">If one of these is money moving between your own accounts, a card or loan payment, or a statement in the wrong account, fix it here and the total will drop.</p>
+    ${list.map(t => `<div class="card" style="margin:0 0 8px;padding:10px 12px"><div class="row between"><div class="grow small"><b>${esc(t.note || prettyDesc(t.desc) || t.desc || 'Payment')}</b><div class="tiny muted">${fmtDay(t.date)} · ${esc(accountName(t.account))}</div></div><b class="num">${money(t.amount)}</b></div>
+      <select class="bigCat" data-id="${t.id}" style="margin-top:6px">${catOptions(t.catId)}</select></div>`).join('')}
+    <p class="tiny muted">Pick <b>Moving money</b> for transfers between your own accounts, or <b>Debt payment</b> for cards and loans.</p>
+    <button class="btn primary block" data-act="big-save">Save</button>`);
+}
+function crossSheet() {
+  const list = crossDoubles(); if (!list.length) { closeSheet(); return toast('Nothing doubled up'); }
+  openSheet(`<h2>In two accounts at once</h2><p class="small muted" style="margin-top:0">You added these by hand to one account, but a statement shows they came out of another. Remove the hand-added copies so each is only counted once, in the right account.</p>
+    <div class="card" style="padding:4px 12px">${list.map(({ t, m }) => `<div class="row between" style="padding:8px 0;border-bottom:1px solid var(--line)"><div class="grow small"><b>${esc(t.note || prettyDesc(m.desc) || 'Payment')}</b> ${money(Math.abs(t.amount))}<div class="tiny muted">${fmtDay(t.date)} · added to ${esc(accountName(t.account))}, statement shows ${esc(accountName(m.account))}</div></div></div>`).join('')}</div>
+    <button class="btn primary block" data-act="cross-fix">Remove the ${list.length} hand-added cop${list.length > 1 ? 'ies' : 'y'}</button><button class="btn block" style="margin-top:8px" data-act="close-sheet">Leave them</button>`);
 }
 function missedSheet(key) {
   const m = missedPayments().find(x => x.key === key); if (!m) return;
@@ -1193,7 +1269,7 @@ function viewSpending() {
   return `<button class="btn primary block" style="margin-bottom:14px" data-act="go-import">＋ Add statements (PDF or CSV)</button>
   ${scopeBar}${insAll.length ? `<div class="card"><h2>How you're doing</h2>${insightsHTML(insAll)}</div>` : ''}
   ${ui.filterCat ? insideCategory(ui.filterCat, all, prevPs) : ''}
-  <div class="period-nav"><button data-act="period" data-d="-1" aria-label="Previous month">‹</button><div style="text-align:center"><b>${esc(p.label)}</b><div class="muted small">${money(spent)} spent</div></div><button data-act="period" data-d="1" aria-label="Next month" ${ui.offset >= 0 ? 'disabled' : ''}>›</button></div>
+  <div class="period-nav"><button data-act="period" data-d="-1" aria-label="Previous month">‹</button><div style="text-align:center"><b>${esc(p.label)}</b><button class="link small" data-act="big-spend">${money(spent)} spent ›</button></div><button data-act="period" data-d="1" aria-label="Next month" ${ui.offset >= 0 ? 'disabled' : ''}>›</button></div>
   ${where}
   <div class="card"><h2>Last 6 months</h2>${barChart('trend', bars, 'Spending per month for the last six months', 5)}</div>
   <div class="card" id="txList"><h2>Transactions</h2>
@@ -1453,8 +1529,8 @@ function viewBudget() {
 function viewMore() {
   const imps = [...state.imports].reverse().slice(0, 15);
   return `<div class="card"><h2>Statements you've added</h2>
-    ${imps.length ? `<ul class="list">${imps.map(m => `<li style="cursor:default"><span class="emoji">📄</span><div class="grow"><div class="title small">${esc(m.file)}</div><div class="muted tiny">${fmtDay(m.date)} · ${m.n} transaction${m.n === 1 ? '' : 's'} → ${esc(accountName(m.accountId))}</div></div><button class="btn small" data-act="undo-import" data-id="${m.id}">Undo</button></li>`).join('')}</ul>
-      <p class="tiny muted">Undo removes that statement's transactions, e.g. if it went into the wrong account. You can then add it again.</p>` : '<p class="small muted" style="margin-top:0">None yet.</p>'}
+    ${imps.length ? `<ul class="list">${imps.map(m => `<li style="cursor:default"><span class="emoji">📄</span><div class="grow"><div class="title small">${esc(m.file)}</div><div class="muted tiny">${fmtDay(m.date)} · ${m.n} transaction${m.n === 1 ? '' : 's'} → ${esc(accountName(m.accountId))}</div></div><div class="row" style="gap:6px"><button class="btn small" data-act="move-import" data-id="${m.id}">Move</button><button class="btn small" data-act="undo-import" data-id="${m.id}">Undo</button></div></li>`).join('')}</ul>
+      <p class="tiny muted">If a statement went into the wrong account (say the joint one landed in yours), tap <b>Move</b>. Undo removes its transactions so you can add it again.</p>` : '<p class="small muted" style="margin-top:0">None yet.</p>'}
     <button class="btn primary block" data-act="go-import">＋ Add statements</button>
     <button class="btn block" style="margin-top:8px" data-act="tab" data-tab="rules">Category rules (${state.rules.length})</button></div>
     ${state.settings.setupHidden && setupSteps().some(x => !x.done && !x.skipped) ? '<button class="btn block" style="margin-bottom:14px" data-act="setup-show">Show the setup checklist on Home</button>' : ''}
@@ -1749,21 +1825,31 @@ function paymentsFlow(list, from) {
     if (bill && !bill.toAccount) catId = bill.catId || 'bills';
     if (!p.isIn && catId === 'other' && note) { const prev = [...state.txns].reverse().find(t => t.note && normName(t.note) === normName(note)); if (prev) catId = prev.catId; }
     const day = p.date || today;
+    const account = notifAccount(p, bill, note);
     const dup = state.txns.some(t => Math.abs(daysBetween(t.date, day)) <= (p.inboxId ? 4 : 0) && Math.abs(Math.abs(t.amount) - p.amount) < 0.005 && (p.inboxId || !note || normName(t.note || t.desc || '') === normName(note)));
-    return { ...p, note, catId, dup, date: day };
+    return { ...p, note, catId, dup, date: day, account };
   });
   if (items.length === 1 && !fromInbox) { const x = items[0]; if (x.dup) toast(`You've already added ${money(x.amount)}${x.note ? ' · ' + x.note : ''} today`); return quickAdd({ amount: x.amount, note: x.note, catId: x.catId, isIn: x.isIn, date: x.date, from }); }
   ui.pays = items;
   openSheet(`<h2>${fromInbox ? 'Payments to check' : `Payments in ${esc(from || 'your screenshot')}`}</h2><p class="small muted" style="margin-top:0">${fromInbox ? `From ${esc(from)}. Untick any you don't want (they're cleared), check the categories, then add them.` : "Untick any you don't want, check the categories, then add them."}</p>
     ${items.map((x, i) => `<div class="card" style="margin:0 0 8px;padding:10px 12px"><label class="check" style="margin:0"><input type="checkbox" class="payInc" data-i="${i}" ${x.dup ? '' : 'checked'}><span><b class="num ${x.isIn ? 'good' : ''}">${x.isIn ? '+' : ''}${money(x.amount)}</b> ${esc(x.note || 'Unknown')}${fromInbox ? ` <span class="tiny muted">· ${fmtDay(x.date)}</span>` : ''}${x.dup ? ' <span class="tiny muted">· looks already added</span>' : ''}</span></label>
-      <select class="payCat" data-i="${i}" style="margin-top:6px">${catOptions(x.catId)}</select></div>`).join('')}
-    <label class="field"><span>Paid from</span><select id="payAcc">${accountOptions(defaultAccountId(), { cards: true })}</select></label>
+      <div class="field-row" style="margin-top:6px"><select class="payCat" data-i="${i}">${catOptions(x.catId)}</select><select class="payAcc" data-i="${i}" aria-label="Account">${accountOptions(x.account, { cards: true })}</select></div></div>`).join('')}
     <button class="btn primary block" data-act="pays-save">Add these</button>
     ${fromInbox ? '<button class="btn block" data-act="close-sheet">Later</button>' : ''}`);
 }
+// which account a notified payment most likely came from: the notification's own words, the bill it pays, or where that payee went before
+function notifAccount(p, bill, note) {
+  const own = state.accounts.filter(a => !isDebtId(a.id));
+  const text = `${p.text || ''} ${p.payee || ''}`;
+  if (/\bjoint\b/i.test(p.text || '')) { const j = own.find(isShared); if (j) return j.id; }
+  const byL4 = own.find(a => a.last4 && new RegExp(`\\b${a.last4}\\b`).test(text)); if (byL4) return byL4.id;
+  if (bill && bill.accountId && acct(bill.accountId)) return bill.accountId;
+  if (note) { const prev = [...state.txns].reverse().find(t => (t.note || t.desc) && normName(t.note || prettyDesc(t.desc) || '') === normName(note) && acct(t.account)); if (prev) return prev.account; }
+  return defaultAccountId();
+}
 function savePays() {
-  const items = ui.pays || [], acc = $('#payAcc').value; let n = 0;
-  for (const el of $$('.payInc')) if (el.checked) { const x = items[+el.dataset.i], c = $(`.payCat[data-i="${el.dataset.i}"]`).value; state.txns.push({ id: uid(), source: 'manual', created: Date.now(), date: x.date, amount: x.isIn ? -x.amount : x.amount, catId: c, note: x.note, account: acc }); n++; }
+  const items = ui.pays || []; let n = 0;
+  for (const el of $$('.payInc')) if (el.checked) { const x = items[+el.dataset.i], c = $(`.payCat[data-i="${el.dataset.i}"]`).value, acc = ($(`.payAcc[data-i="${el.dataset.i}"]`) || {}).value || x.account; state.txns.push({ id: uid(), source: 'manual', created: Date.now(), date: x.date, amount: x.isIn ? -x.amount : x.amount, catId: c, note: x.note, account: acc }); n++; }
   const done = new Set(items.map(x => x.inboxId).filter(Boolean));
   if (done.size) state.inbox = (state.inbox || []).filter(x => !done.has(x.id));
   ui.pays = null; save(); closeSheet(); render(); toast(n ? `Added ${n} payment${n > 1 ? 's' : ''} ✓` : 'Nothing added');
@@ -2412,7 +2498,9 @@ async function parsePdfStatement(file, pagesIn) {
   meta.card = cd ? cd[1] : '';
   const nonTx = lines.filter(r => !matchDatePrefix(r.text)).map(r => r.text).join('\n'); // ignore transaction lines like "BARCLAYCARD CREDIT CARD"
   const isCard = /credit limit|minimum (payment|amount)|available credit|card number|credit card|statement balance/i.test(nonTx);
-  meta.kind = isCard ? 'card' : /\bISA\b|savings|saver/i.test(heads) ? 'savings' : 'current';
+  const headsNoSmallPrint = heads.replace(/personal savings allowance/gi, '');
+  const looksCurrent = /current account|overdraft|flex ?direct|flex ?account|flex ?plus|flex ?one|club lloyds|debit card/i.test(heads);
+  meta.kind = isCard ? 'card' : !looksCurrent && /\bISA\b|savings|saver/i.test(headsNoSmallPrint) ? 'savings' : 'current';
   meta.joint = /joint/i.test(top) || /\b(MR|MRS|MS|MISS|DR|MX)\b\.?\s+[A-Z][A-Za-z .'-]{1,40}\s(?:&|AND)\s+(MR|MRS|MS|MISS|DR|MX)\b/i.test(top);
   if (isCard) {
     meta.newBalance = money(/(?:new|statement|closing)\s+balance[^\d\n%]{0,25}(-?[\d,]+\.\d{2})(?!\s*%)/i);
@@ -2619,6 +2707,12 @@ function earlierCopy(account, rows) {
   }
   return best;
 }
+// a hand-added payment and a statement line are the same if the shop matches (or there's nothing to compare)
+function sameish(t, desc) {
+  const a = normName(t.note || ''), b = normName(prettyDesc(desc) || desc || '');
+  if (!a || !b) return true;
+  return a === b || b.includes(a) || a.includes(b) || a.split(' ').some(w => w.length >= 4 && b.includes(w));
+}
 function importRows() {
   const { account } = ui.imp;
   const isCard = isDebtId(account);
@@ -2628,6 +2722,8 @@ function importRows() {
   const pool = skip ? state.txns.filter(t => t.batch !== skip) : state.txns;
   const existing = new Set(pool.map(t => t.key).filter(Boolean));
   const manual = pool.filter(t => t.source === 'manual' && (t.account === account || t.toAccount === account));
+  // hand-added payments in your other accounts that this statement shows came from here instead
+  const elsewhere = isCard ? [] : pool.filter(t => t.source === 'manual' && t.account !== account && t.toAccount !== account && !isDebtId(t.account) && acct(t.account));
   const usedManual = new Set();
   const imported = {};
   for (const t of pool) if (t.source === 'import' && t.account === account) { const k = `${t.date}|${t.amount.toFixed(2)}`; imported[k] = (imported[k] || 0) + 1; }
@@ -2642,9 +2738,12 @@ function importRows() {
     if (imported[da] > 0) { imported[da]--; likely = !dup; }
     const m = dup || likely ? null : manual.find(t => !usedManual.has(t.id) && Math.abs(flowFor(t, account) + amt) < 0.005 && Math.abs(daysBetween(t.date, date)) <= 4);
     if (m) usedManual.add(m.id);
+    const wrong = dup || likely || m ? null : elsewhere.find(t => !usedManual.has(t.id) && Math.abs(t.amount - amt) < 0.005 && Math.abs(daysBetween(t.date, date)) <= 4 && sameish(t, desc));
+    if (wrong) usedManual.add(wrong.id);
     const bill = !isCard && amt > 0 ? billForLine(desc, amt, account) : null, dbt = !isCard && amt > 0 ? debtPaymentMatch(String(desc).toUpperCase(), amt) : null;
     const moveIn = !isCard && amt < 0 ? state.bills.find(b => b.toAccount === account && Math.abs(-amt - b.amount) <= Math.max(1, b.amount * 0.02)) : null;
     if (moveIn) { out.push({ key, date, amount: amt, desc, catId: 'transfer', include: !dup && !m && !likely, dup, likely, manual: !!m }); continue; }
+    if (wrong) { out.push({ key, date, amount: amt, desc, catId: wrong.catId, note: wrong.note, include: true, movedFrom: wrong.id, movedName: accountName(wrong.account) }); continue; }
     out.push({ key, date, amount: amt, desc, catId: dbt ? 'debtpay' : bill ? (bill.toAccount ? 'transfer' : (bill.catId || 'bills')) : categorise(desc, amt < 0, isCard, amt), billId: bill && !dbt ? bill.id : undefined, debtId: dbt ? dbt.id : undefined, include: !dup && !m && !likely, dup, likely, manual: !!m });
   }
   return out.sort((a, b) => b.date.localeCompare(a.date));
@@ -2737,7 +2836,7 @@ function viewImport() {
       <button class="btn primary block" data-act="imp-commit">Import ${inc.length}</button></div>
       <div class="card">${shown.map((r, i) => `<div class="imp-row ${r.dup || r.likely ? 'dup' : ''}"><input type="checkbox" data-change="imp-inc" data-i="${i}" ${r.include ? 'checked' : ''} ${r.dup ? 'disabled' : ''} aria-label="Include"><div>
         <div class="row between"><span class="small grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.desc)}</span><b class="num small ${r.amount < 0 ? 'good' : ''}">${r.amount < 0 ? '+' + money(-r.amount) : money(r.amount)}</b></div>
-        <div class="tiny muted">${fmtDay(r.date)}${r.dup || r.likely ? ' · already imported' : r.manual ? ' · probably added by hand already' : ''}</div>
+        <div class="tiny muted">${fmtDay(r.date)}${r.dup || r.likely ? ' · already imported' : r.manual ? ' · probably added by hand already' : r.movedFrom ? ` · you added it to ${esc(r.movedName)}: it's moving here` : ''}</div>
         <select data-change="imp-cat" data-i="${i}">${catOptions(r.catId)}</select></div></div>`).join('')}
         ${rows.length > shown.length ? `<p class="small muted">…and ${rows.length - shown.length} more (they'll be imported with their auto categories).</p>` : ''}</div>
       <div class="btn-row"><button class="btn" data-act="imp-skip">Skip file</button><button class="btn primary" data-act="imp-commit">Import ${inc.length}</button></div>`;
@@ -2784,6 +2883,8 @@ function commitImport() {
     const o = kept.find(t => Math.abs(t.amount - r.amount) < 0.005 && Math.abs(daysBetween(t.date, r.date)) <= 12 && (t.note || chosen(t) || t.allocated || t.pot || t.billId || t.debtId));
     if (o) { if (o.note) r.note = o.note; if (chosen(o)) r.catId = o.catId; for (const k of ['allocated', 'pot', 'billId', 'debtId', 'toAccount']) if (o[k] != null) r[k] = o[k]; kept = kept.filter(x => x !== o); }
   }
+  const moved = new Set(inc.map(r => r.movedFrom).filter(Boolean));
+  if (moved.size) state.txns = state.txns.filter(t => !moved.has(t.id));
   const debt = state.debts.find(d => d.id === imp.account), account = acct(imp.account), meta = imp.pdf ? imp.pdf.meta : null;
   const now = Date.now();
   const batch = uid();
@@ -2795,7 +2896,7 @@ function commitImport() {
   }
   // payments to cards and loans found in the statement bring their balances down (until the next card statement says otherwise)
   for (const r of inc) if (r.debtId && r.catId === 'debtpay' && r.amount > 0) applyDebtPayment(state.debts.find(d => d.id === r.debtId), r.amount, r.date);
-  if (inc.length) state.imports.push({ id: batch, date: todayISO(), file: imp.fileName || 'Statement', accountId: imp.account, n: inc.length });
+  if (inc.length) state.imports.push({ id: batch, date: todayISO(), file: imp.fileName || 'Statement', accountId: imp.account, n: inc.length, fp: imp.pdf && imp.pdf.fp || undefined });
   const intT = r2(sum(inc.filter(r => r.catId === 'interest'), r => r.amount));
   if (account) {
     if (imp.src === 'csv' && imp.map.balance >= 0) {
@@ -2805,12 +2906,12 @@ function commitImport() {
         const maxDate = rows.reduce((m, x) => x.date > m ? x.date : m, '');
         const atMax = rows.filter(x => x.date === maxDate);
         const pick = newestFirst ? atMax[0] : atMax[atMax.length - 1];
-        if (!account.anchor || maxDate >= account.anchor.date) account.anchor = { amount: r2(pick.bal), date: maxDate, at: now };
+        if (!account.anchor || maxDate >= account.anchor.date) account.anchor = { amount: r2(pick.bal), date: maxDate, at: now, batch };
       }
     }
     if (meta && meta.closing != null && $('#impSetBal') && $('#impSetBal').checked) {
       const d = meta.periodEnd && meta.periodEnd >= meta.lastDate ? meta.periodEnd : meta.lastDate;
-      if (!account.anchor || d >= account.anchor.date) account.anchor = { amount: r2(meta.closing), date: d, at: now };
+      if (!account.anchor || d >= account.anchor.date) account.anchor = { amount: r2(meta.closing), date: d, at: now, batch };
     }
   }
   let logged = false;
@@ -3702,6 +3803,14 @@ const actions = {
   missed: el => missedSheet(el.dataset.id),
   'setup-open': () => { ui.setupOpen = true; render(); },
   'make-sinking': makeSinking,
+  cross: () => crossSheet(),
+  doubles: () => doublesSheet(),
+  'doubles-fix': () => { const ids = new Set(doubleImports().map(x => x.t.id)); state.txns = state.txns.filter(t => !ids.has(t.id)); for (const m of state.imports) m.n = state.txns.filter(t => t.batch === m.id).length; save(); closeSheet(); render(); toast(`Removed ${ids.size} doubles ✓`); },
+  'move-import': el => moveImportSheet(el.dataset.id),
+  'move-import-go': el => moveImport(el.dataset.id, $('#mvAcc').value),
+  'big-spend': () => bigSpendSheet(),
+  'big-save': () => { let n = 0; for (const el of $$('.bigCat')) { const t = state.txns.find(x => x.id === el.dataset.id); if (t && t.catId !== el.value) { t.catId = el.value; n++; } } save(); closeSheet(); render(); toast(n ? `Updated ${n} ✓` : 'No changes'); },
+  'cross-fix': () => { const ids = new Set(crossDoubles().map(x => x.t.id)); state.txns = state.txns.filter(t => !ids.has(t.id)); save(); closeSheet(); render(); toast(`Tidied ${ids.size} ✓`); },
   payday: () => paydaySheet(),
   'pd-check': el => paydayCheck(el.dataset.k),
   'pd-done': () => { paydayRec().done = true; save(); closeSheet(); render(); toast('Payday sorted ✓'); },
@@ -4051,7 +4160,7 @@ function takeNativeNotes() {
   for (const note of notes) {
     if (seen.has(note.id) || have.has(note.id)) continue;
     const date = iso(new Date(Number(note.t) || Date.now()));
-    parsePaymentNotes(note.text).forEach((p, k) => { state.inbox.push({ id: k ? `${note.id}#${k}` : note.id, date, amount: p.amount, payee: p.payee, isIn: p.isIn }); n++; });
+    parsePaymentNotes(note.text).forEach((p, k) => { state.inbox.push({ id: k ? `${note.id}#${k}` : note.id, date, amount: p.amount, payee: p.payee, isIn: p.isIn, text: String(note.text || '').slice(0, 200) }); n++; });
     seen.add(note.id);
   }
   state.settings.inboxSeen = [...seen].slice(-500);
