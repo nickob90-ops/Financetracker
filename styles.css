@@ -315,3 +315,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
 .qa-impact { text-align: center; min-height: 0; margin: -2px 0 8px; line-height: 1.5; }
 .qa-impact:empty { display: none; }
 .list.insights li { cursor: default; }
+/* Sort "Other": name and details on top, the choice underneath at full width */
+.sort-list li { flex-wrap: wrap; align-items: stretch; }
+.sort-list li > .grow { flex: 1 1 100%; min-width: 0; }
+.sort-list li > .grow .tiny { word-break: break-word; }
+.sort-list li > select, .sort-list li > input { flex: 1 1 100%; width: 100%; }

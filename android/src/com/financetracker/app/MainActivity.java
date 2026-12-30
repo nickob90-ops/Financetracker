@@ -40,7 +40,7 @@ import java.util.List;
 public class MainActivity extends Activity {
     static final String HOST = "nickob90-ops.github.io";
     static final String URL = "https://" + HOST + "/Financetracker/";
-    static final int VERSION = 1;
+    static final int VERSION = 2;
     private static final int REQ_FILES = 1, REQ_SAVE = 2;
     private static final long MAX_SHARED_BYTES = 25L * 1024 * 1024;
 
@@ -54,6 +54,9 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle state) {
         super.onCreate(state);
+        // keep your money out of the recent-apps screen
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false);
+        else getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_SECURE);
         colourBars();
         web = new WebView(this);
         WebSettings s = web.getSettings();
@@ -244,6 +247,7 @@ public class MainActivity extends Activity {
             try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
                 out.write(text.getBytes(StandardCharsets.UTF_8));
                 Toast.makeText(this, "Backup saved", Toast.LENGTH_SHORT).show();
+                if (web != null && trusted) web.evaluateJavascript("window.ftBackupSaved && window.ftBackupSaved()", null);
             } catch (Exception e) {
                 Toast.makeText(this, "Couldn't save the backup", Toast.LENGTH_LONG).show();
             }
