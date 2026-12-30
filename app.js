@@ -73,8 +73,12 @@ const BUILTIN_RULES = [
   [/\bSHELL\b|\bBP\b(?!\s*$)|^BP\b|\bESSO\b|TEXACO|\bGULF\b|JET PETROL|PETROL|\bFUEL\b|FILLING STATION|SERVICE STATION|\bMFG\b|\bEG ON THE MOVE\b|HALFORDS|KWIK ?FIT|\bDVLA\b|\bMOT\b|CAR WASH|EV CHARG|PODPOINT|INSTAVOLT/, 'fuel'],
   [/MORTGAGE|\bRENT\b|LETTINGS?\b|ESTATE AGENT|HOUSING\b|BUILDING SOC(IETY)?\b|\bBLDG SOC\b/, 'housing'],
   [/BRITISH GAS|OCTOPUS|\bEDF\b|E\.ON|\bEON\b|\bOVO\b|SCOTTISH ?POWER|\bBULB\b|WATER|COUNCIL TAX|COUNCIL|VODAFONE|\bEE\b|\bO2\b|\bTHREE\b|GIFFGAFF|\bSKY\b|VIRGIN MEDIA|\bBT\b|TALKTALK|PLUSNET|TV LICEN|INSURANCE|\bINSURE\b|BIKESURE|ADRIAN FLUX|BENNETTS|CARROLE NASH|DEVITT|SWINTON|\bESURE\b|MORE ?TH>?AN|\bAXA\b|ZURICH|\bSAGA\b|PARISH C|AVIVA|ADMIRAL|DIRECT LINE|HASTINGS|LV=|\bLV LIFE\b|LIFE (?:INSURANCE|ASSURANCE|COVER)|LEGAL (?:&|AND) GENERAL|\b[A-Z]{1,4}DC\b|\bMBC\b|CHURCHILL|VOXI|LEBARA|LYCA|\bID MOBILE\b|COMMUNITY FIBRE|HYPEROPTIC/, 'bills'],
-  [/BOOTS|SUPERDRUG|PHARMACY|DENTAL|DENTIST|OPTICIAN|SPECSAVERS|BARBER|HAIRDRESS|SALON|\bNHS\b/, 'health'],
-  [/AMAZON|AMZN|EBAY|ARGOS|CHARLOTTE TILBURY|\bBTY\b|BEAUTY|COSMETIC|SEPHORA|LOOKFANTASTIC|CULT BEAUTY|PRIMARK|\bNEXT\b|ASOS|SHEIN|JD SPORTS|IKEA|CURRYS|TK ?MAXX|\bH ?& ?M\b|ZARA|MATALAN|TEMU|VINTED|DUNELM|SPORTS DIRECT|SCREWFIX|B&Q|WICKES|THE RANGE|POUNDLAND|SAVERS/, 'shopping'],
+  [/PETPLAN|PET INSURANCE|HEALTHY PET CLUB|PET HEALTH (CLUB|PLAN)/, 'bills'],
+  [/\bCAR ?PARK|\bTOLL\b|DART ?CHARGE|CONGESTION CHARGE|\bULEZ\b|NCP\b/, 'transport'],
+  [/NATIONAL TRUST|ENGLISH HERITAGE|\bZOO\b|SAFARI PARK|THEME PARK|MERLIN|LEGOLAND|ALTON TOWERS|SOFT ?PLAY|SENSORY|NATIONAL LOTTERY|\bLOTTO\b|EUROMILLIONS|TRAMPOLINE|\bMUSEUM\b|AQUARIUM/, 'fun'],
+  [/MARKS ?& ?SPENCER|\bM ?& ?S\b|FARM SHOP|BUTCHER|BAKERY|GREENGROCER/, 'groceries'],
+  [/BOOTS|SUPERDRUG|PHARMACY|VETS?\b|VETERINARY|DENTAL|DENTIST|OPTICIAN|SPECSAVERS|BARBER|HAIRDRESS|SALON|\bNHS\b/, 'health'],
+  [/AMAZON|AMZN|EBAY|ARGOS|CHARLOTTE TILBURY|\bBTY\b|BEAUTY|COSMETIC|SEPHORA|LOOKFANTASTIC|CULT BEAUTY|PRIMARK|\bNEXT\b|ASOS|SHEIN|JD SPORTS|IKEA|CURRYS|TK ?MAXX|\bH ?& ?M\b|ZARA|MATALAN|TEMU|VINTED|DUNELM|SPORTS DIRECT|SCREWFIX|B&Q|\bBQ\b|TOOLSTATION|WICKES|THE RANGE|POUNDLAND|SAVERS|PETS AT HOME|\bPETS HOME\b|GARDEN CENT|ROYAL MINT|NEXTLTD|HOBBYCRAFT|THE WORKS|WILKO|WHSMITH|WATERSTONES|SMYTHS|THE ENTERTAINER|LIGHTS4FUN/, 'shopping'],
   [/CINEMA|ODEON|\bVUE\b|CINEWORLD|TICKETMASTER|SEETICKETS|BET365|SKY ?BET|PADDY ?POWER|WILLIAM HILL|LADBROKES|BETFAIR|CORAL|\bSTEAM\b|NINTENDO|\bPUB\b|BOWLING/, 'fun'],
   [/CASH (WITHDRAWAL|MACHINE)|\bATM\b|\bLNK\b|CASHPOINT/, 'cash'],
   [/\bPOT\b|SAVINGS|\bSAVER\b|\bISA\b|PREMIUM BONDS|NS ?& ?I/, 'savings'],
@@ -431,10 +435,13 @@ const MERCHANTS = [[/TESCO BANK/, 'Tesco Bank'], [/TESCO/, 'Tesco'], [/SAINSBURY
 const PRETTY_NOISE = new Set([...NOISE].filter(w => !['TO', 'FROM'].includes(w)));
 const SMALL_WORDS = new Set(['to', 'from', 'and', 'of', 'for', 'the', 'a']);
 function prettyDesc(desc) {
-  const D = String(desc || '').toUpperCase();
+  let D = String(desc || '').toUpperCase();
   if (!D.trim()) return '';
+  // "(Google Pay)", "(Apple Pay In App)", "(Contactless)" say how you paid, not where
+  const bare = D.replace(/\(?\b(GOOGLE|APPLE|SAMSUNG) ?PAY\b( IN APP)?\)?|\(CONTACTLESS\)|\(ONLINE\)/g, ' ').trim();
+  if (/[A-Z]{3}/.test(bare)) D = bare;
   for (const [re, n] of MERCHANTS) if (re.test(D)) return n;
-  const words = D.replace(/[^A-Z0-9&' ]+/g, ' ').split(/\s+/).filter(w => w && !/\d/.test(w) && !PRETTY_NOISE.has(w));
+  const words = D.replace(/[^A-Z0-9&' ]+/g, ' ').split(/\s+/).filter(w => w && !(/^\d+$/.test(w) || (w.match(/\d/g) || []).length > 2 || (/\d/.test(w) && !/[A-Z]{2}|^[A-Z]\d$/.test(w))) && !PRETTY_NOISE.has(w));
   const out = words.slice(0, 4).map((w, i) => { const l = w.toLowerCase(); return i && SMALL_WORDS.has(l) ? l : w.length <= 1 ? w : w[0] + l.slice(1); }).join(' ');
   return out || String(desc).trim();
 }
@@ -477,7 +484,7 @@ function categorise(desc, isIn, accountIsCard, amount) {
   if (isIn && !accountIsCard && isRefundDesc(D)) return 'refund';
   for (const r of state.rules) if (r.match && hasWords(D, r.match)) { const k = (cat(r.catId) || {}).kind; if (isIn ? k === 'spend' : k === 'income') continue; return r.catId; }
   if (!isIn && !accountIsCard && debtPaymentMatch(D, Math.abs(Number(amount) || 0))) return 'debtpay';
-  if (!isIn && !accountIsCard) { const b = billForLine(D, Math.abs(Number(amount) || 0)); if (b) return b.toAccount ? 'transfer' : (b.catId || 'bills'); }
+  if (!isIn && !accountIsCard) { const b = billForLine(D, Math.abs(Number(amount) || 0)); if (b) return b.toAccount ? 'transfer' : (b.catId && b.catId !== 'other' ? b.catId : 'bills'); }
   for (const [re, id] of BUILTIN_RULES) if (re.test(D)) {
     if (isIn && (id === 'interest' || id === 'debtpay')) return accountIsCard ? 'transfer' : 'income';
     if (accountIsCard && id === 'debtpay') return isIn ? 'transfer' : 'other';
@@ -2011,6 +2018,7 @@ function viewMore() {
     ${deferredInstall ? '<button class="btn primary block" data-act="install">Install Finance Tracker</button>' : '<p class="small muted" style="margin:0">In Chrome, tap the ⋮ menu → <b>Add to Home screen</b> → <b>Install</b>. It then opens like a normal app and works offline. Long-press the icon for a quick “Add spend” shortcut.</p>'}</div>`}
   <div class="card"><h2>Privacy</h2><p class="small muted" style="margin:0">No accounts, no servers, no tracking. Statements are read on the phone and never uploaded anywhere.</p></div>
   <button class="btn danger block" data-act="reset">Erase all data</button>
+  ${NATIVE && nativeVersion() < 2 ? `<div class="card"><h2>📲 Update the Android app</h2><p class="small">The new version hides your money in the recent-apps screen, so nobody sees it when they flick through your open apps. Your data stays as it is.</p><a class="btn primary block" href="./finances.apk" download>Download the update</a><p class="tiny muted">Open the download and tap Update. Android may warn it's from an unknown source, as before.</p></div>` : ''}
   <p class="tiny muted" style="text-align:center">Version ${APP_VERSION}${NATIVE ? ` · Android app ${(() => { try { return FT_native.version(); } catch (e) { return '?'; } })()}` : ''}</p>`;
 }
 
@@ -2363,6 +2371,8 @@ function sortOtherGroups() {
   }
   return { groups: Object.values(groups).sort((a, b) => sum(b.tx, t => Math.abs(t.amount)) - sum(a.tx, t => Math.abs(t.amount))), singles: singles.sort((a, b) => b.date.localeCompare(a.date)) };
 }
+const nativeVersion = () => { try { return NATIVE ? Number(FT_native.version()) || 1 : 0; } catch (e) { return 1; } };
+window.ftBackupSaved = () => { state.settings.lastBackup = todayISO(); save(); render(); };
 function sortOtherSheet() {
   const { groups, singles } = sortOtherGroups();
   if (!groups.length && !singles.length) return toast('Nothing in Other 🎉');
@@ -4344,7 +4354,12 @@ function saveBill(id) {
 /* ---------- backup ---------- */
 async function exportData() {
   const content = cryptoKey ? JSON.stringify(await encryptText(JSON.stringify(state), cryptoKey, encSalt)) : JSON.stringify(state, null, 1);
-  if (NATIVE) { FT_native.saveFile(`finance-tracker-backup-${todayISO()}.json`, 'application/json', content); state.settings.lastBackup = todayISO(); save(); render(); return; }
+  if (NATIVE) {
+    FT_native.saveFile(`finance-tracker-backup-${todayISO()}.json`, 'application/json', content);
+    // the newer Android app says when the file was really saved; the first one couldn't
+    if (nativeVersion() < 2) { state.settings.lastBackup = todayISO(); save(); render(); }
+    return;
+  }
   const blob = new Blob([content], { type: 'application/json' });
   const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = `finance-tracker-backup-${todayISO()}.json`;
   document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
@@ -4920,7 +4935,7 @@ function nativeNotifyCard() {
     ${(state.inbox || []).length ? `<button class="btn block" style="margin-top:8px" data-act="inbox">Check ${state.inbox.length} waiting payment${state.inbox.length > 1 ? 's' : ''}</button>` : ''}</div>`;
 }
 // when the built-in sorting learns new shops, re-sort what's still in "Other" (once)
-const RESORT_VERSION = 2;
+const RESORT_VERSION = 3;
 function resortOther() {
   if ((state.settings.resort || 0) >= RESORT_VERSION) return 0;
   let n = 0;
