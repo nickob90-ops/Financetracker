@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 27;
+const APP_VERSION = 28;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -102,6 +102,7 @@ function defaultState() {
 }
 function migrate(s) {
   const d = defaultState();
+  const hadEst2 = !!(s.settings && s.settings.est2); // read before the defaults (which have it) are merged in
   s.settings = { ...d.settings, ...(s.settings || {}) };
   s.categories = Array.isArray(s.categories) && s.categories.length ? s.categories : d.categories;
   for (const c of d.categories) if (SYSTEM_CATS.includes(c.id) && !s.categories.find(x => x.id === c.id)) s.categories.push(c);
@@ -110,7 +111,7 @@ function migrate(s) {
   const tr = s.categories.find(c => c.id === 'transfer'); if (tr && tr.name === 'Transfers (ignored)') tr.name = 'Moving money';
   if (!Array.isArray(s.accounts) || !s.accounts.length) s.accounts = d.accounts;
   // data saved before interest was estimated this way: leave the balances exactly as they are (payments already recorded get no estimate)
-  if (!s.settings.est2) { for (const db of s.debts || []) { db.log = (db.log || []).filter(l => !(l.kind === 'interest' && l.est)); for (const l of db.log) if (l.kind === 'payment') l.noEst = true; delete db.accruedTo; } s.settings.est2 = true; }
+  if (!hadEst2) { for (const db of s.debts || []) { db.log = (db.log || []).filter(l => !(l.kind === 'interest' && l.est)); for (const l of db.log) if (l.kind === 'payment') l.noEst = true; delete db.accruedTo; } s.settings.est2 = true; }
   for (const db of s.debts) { db.log = db.log || []; if (!db.balanceAsOf) db.balanceAsOf = db.log.filter(l => l.kind === 'statement' || l.kind === 'start').map(l => l.date).sort().pop() || db.created || iso(new Date()); }
   // emoji fields go straight onto the page: keep them short and free of markup
   const cleanEmoji = (x, dflt) => { const v = String(x == null ? '' : x).replace(/[<>&"'`\\]/g, '').trim(); return [...v].slice(0, 4).join('') || dflt; };
@@ -3068,8 +3069,10 @@ function removePlace(id, to) {
       return true;
     });
   } else if (to) {
-    const there = new Set(state.txns.filter(t => t.account === to).map(t => `${t.date}|${r2(t.amount)}|${normName(t.desc || t.note || '')}`));
-    state.txns = state.txns.filter(t => !(t.account === id && !t.toAccount && there.has(`${t.date}|${r2(t.amount)}|${normName(t.desc || t.note || '')}`)));
+    // a copy of a line already there goes; genuine repeats (two coffees that day) stay: match one for one
+    const keyOf = t => `${t.date}|${r2(t.amount)}|${normName(t.desc || t.note || '')}`, there = {};
+    for (const t of state.txns) if (t.account === to) there[keyOf(t)] = (there[keyOf(t)] || 0) + 1;
+    state.txns = state.txns.filter(t => { if (t.account !== id || t.toAccount) return true; const k = keyOf(t); if (there[k] > 0) { there[k]--; return false; } return true; });
     state.txns = state.txns.filter(t => {
       if (t.account === id) t.account = to;
       if (t.toAccount === id) t.toAccount = to;
