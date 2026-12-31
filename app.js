@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 29;
+const APP_VERSION = 30;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -225,8 +225,11 @@ function applyDebtPayment(d, amount, date, batch, key) {
   const acc = k => String(k || '').split('|')[0];
   if ((d.log || []).some(l => l.kind === 'payment' && key && (l.key === key || l.twin === key))) return false;
   if (key && acc(key) !== 'typed') {
-    const guess = (d.log || []).find(l => l.kind === 'payment' && acc(l.key) === 'typed' && !l.twin && Math.abs(daysBetween(l.date, date)) <= 5);
-    if (guess) { setDebtBalance(d, r2((Number(d.balance) || 0) + guess.amount)); d.log = d.log.filter(l => l !== guess); }
+    const from = l => String(l.key || '').split('|')[1];
+    const guess = (d.log || []).filter(l => l.kind === 'payment' && acc(l.key) === 'typed' && !l.twin && (Math.abs(daysBetween(l.date, date)) <= 5 || (l.from && date >= l.from && date <= addDaysISO(l.to || l.date, 3))) && (from(l) === acc(key) || from(l) === 'd' || acc(key) === d.id))
+      .sort((x, y) => Math.abs(x.amount - amount) - Math.abs(y.amount - amount))[0];
+    // kept, set aside: undoing the statement brings it back
+    if (guess) { setDebtBalance(d, r2((Number(d.balance) || 0) + guess.amount)); guess.kind = 'replaced'; guess.replacedBy = key; }
   }
   const twin = (d.log || []).find(l => l.kind === 'payment' && !l.twin && (!l.key || !key || acc(l.key) !== acc(key)) && Math.abs(l.amount - amount) < 0.01 && Math.abs(daysBetween(l.date, date)) <= 5);
   if (twin) { if (key) twin.twin = key; return false; }
@@ -764,6 +767,12 @@ function ownCover(from, to) {
   return accs.every(acc => acctCover(acc, own.filter(t => t.account === acc), from, end).ok);
 }
 // how far one account's statements cover a month: { ok, hole (first missing stretch), reach }
+// how much of a typed balance's change nothing explains (unlogged spending, or money nobody accounted for)
+function typedLeft(an) {
+  if (!an || an.batch) return 0; if (an.left != null) return an.left; if (an.jump == null) return 0;
+  const I = sum((an.incs || []).map(k => { const inc = state.incomes.find(x => x.id === String(k).split('|')[0]); return inc ? Number(inc.amount) || 0 : 0; }), v => v);
+  return r2(an.jump - I + sum(an.paid || [], x => x.amount));
+}
 function acctCover(acc, mine, from, end) {
   const imp = {}; for (const m of state.imports || []) imp[m.id] = m;
   const spans = {};
@@ -779,7 +788,7 @@ function acctCover(acc, mine, from, end) {
   const ds = [...new Set(mine.map(t => t.date))].sort(), gaps = ds.slice(1).map((d, k) => daysBetween(ds[k], d)).sort((x, y) => x - y);
   const usual = gaps.length ? gaps[Math.floor(gaps.length / 2)] : 0, slack = Math.min(20, Math.max(7, Math.round(usual * 1.5)));
   const a = state.accounts.find(x => x.id === acc), an = a && a.anchor;
-  const ok = reach >= addDaysISO(end, -slack) || !!(an && an.date >= addDaysISO(end, -7) && an.date >= reach);
+  const ok = reach >= addDaysISO(end, -slack) || !!(an && an.date >= addDaysISO(end, -7) && an.date >= reach && Math.abs(typedLeft(an)) <= 25);
   return { ok, hole: ok ? null : { a: reach, b: end }, reach };
 }
 // cards you spend on whose statements don't yet reach the end of the month (the next statement isn't out yet)
@@ -816,7 +825,7 @@ function allowanceHTML(al) {
   const sub = al.left < 0 && al.tomorrow != null ? `Spend nothing more today and you'll have <b>${money(al.tomorrow, true)} a day</b> after.` : al.spentToday > 0 ? `Spent ${money(al.spentToday)} today.` : 'Nothing spent today yet.';
   return `<div class="today-box"><div class="row between small"><span>Today</span><span>${head}</span></div>
     <div class="bar"><span style="width:${pct.toFixed(0)}%;${al.left < 0 ? 'background:var(--bad)' : ''}"></span></div>
-    <div class="tiny muted">${sub}${al.capped ? ' Kept within your spending limits.' : ''}</div></div>`;
+    <div class="tiny muted">${sub}${al.capped && al.sts && al.days ? ` ${money(al.per, true)} a day keeps you within your spending limits (up to ${money(Math.max(0, al.sts.safe) / al.days, true)} a day would still be safe).` : al.capped ? ' Kept within your spending limits.' : ''}</div></div>`;
 }
 // what adding this spend would do, shown before you tap Add
 function spendImpact(amount, catId, when) {
@@ -850,7 +859,7 @@ function insights() {
   const spentIn = (from, to) => everydayTx(from, to);
   // a month only counts for comparing if your own statements cover it from (near) its start
   const ownDates = state.txns.filter(t => inScope(t, 'mine') && !isDebtId(t.account) && t.amount > 0 && kindOf(t) === 'spend').map(t => t.date).sort();
-  const anyIn = (per, upTo) => ownDates.length > 0 && ownCover(per.start, upTo == null ? per.end : (addDaysISO(per.start, upTo) < per.end ? addDaysISO(per.start, upTo) : per.end));
+  const anyIn = (per, upTo) => { const to = upTo == null ? per.end : (addDaysISO(per.start, upTo) < per.end ? addDaysISO(per.start, upTo) : per.end); return ownDates.length > 0 && ownCover(per.start, to) && !cardGaps(per.start, to).length; };
   const line = (c, a, b, when) => {
     const d = r2(a - b), pct = b > 0 ? Math.round(Math.abs(d) / b * 100) : null, less = d < 0;
     const amt = `${money(Math.abs(d), true)}${pct != null && pct <= 400 ? ` (${pct}%)` : ''}`;
@@ -950,16 +959,19 @@ function yearAhead() {
   const p1 = periodFor(-1), p3 = periodFor(-3);
   const avgEveryday = r2(sum(everydayTx(p3.start, p1.end), t => t.amount) / 3);
   const everyday = limits || avgEveryday;
+  // months run payday to payday if that's how you count them; the first one starts from the money in your account now
+  const pds = payDates(), withBal = spendingAccounts().filter(x => x.anchor), haveNow = withBal.length ? r2(sum(withBal, x => balanceOf(x))) : null;
   for (let i = 0; i < 12; i++) {
     const a = new Date(now.getFullYear(), now.getMonth() + i, 1), b = new Date(now.getFullYear(), now.getMonth() + i + 1, 0);
-    const from = i === 0 ? todayISO() : iso(a), to = iso(b), notes = [];
+    const pp = pds ? periodFor(i) : null;
+    const from = i === 0 ? todayISO() : pp ? pp.start : iso(a), to = pp ? pp.end : iso(b), notes = [];
     // pay that has already landed today is in your balance, not still to come
     const incDates = inc => incomeDates(inc, from, to).filter(d => !(i === 0 && d <= todayISO() && incomeArrived(inc, d)));
     const income = r2(sum(myIncomes(), inc => incDates(inc).length * inc.amount));
     let bills = 0;
     for (const bl of myBills()) { const n = occurrences(bl, from, to).filter(d => !(i === 0 && billPaidNear(bl, d))).length; bills += n * bl.amount; if (n && !OFTEN.includes(bl.freq) && bl.amount >= 50) notes.push(`${bl.emoji || '🧾'} ${esc(bl.name)} ${money(bl.amount, true)}`); }
     // money put aside for yearly bills isn't counted twice: the bills themselves are already in
-    const moves = r2(sum(state.bills.filter(x => x.toAccount && !x.sinking && !sharedAcc(x.accountId)), x => occurrences(x, from, to).filter(d => !(i === 0 && billPaidNear(x, d))).length * x.amount));
+    const moves = r2(sum(state.bills.filter(x => (x.toAccount || putAside(x)) && !x.sinking && !sharedAcc(x.accountId)), x => occurrences(x, from, to).filter(d => !(i === 0 && billPaidNear(x, d))).length * x.amount));
     const allocOut = r2(sum(myIncomes(), inc => incDates(inc).length * sum(allocPlan(inc, inc.amount), p => p.amount)));
     let debt = 0;
     if (pl && !pl.never) { const m = i + 1; debt = i === 0 ? r2(sum(activeDebts(), d => Math.max(0, ((pl.per[d.id] || {}).first || 0) - paidThisMonth(d, todayISO().slice(0, 7))))) : m <= pl.months ? ((pl.series[m] && pl.series[m].paid != null) ? pl.series[m].paid : planBudget()) : 0;
@@ -967,9 +979,12 @@ function yearAhead() {
       if (pl.months === m) notes.push('🎉 Debt-free'); }
     for (const { d, x } of dealsEnding(400)) if (x.until >= from && x.until <= to) notes.push(`⏰ ${esc(d.name)} ${x.promo}% deal ends`);
     for (const bl of state.bills) if (bl.renewal && bl.renewal >= from && bl.renewal <= to && !notes.some(n => n.includes(esc(bl.name)))) notes.push(`🔔 ${esc(bl.name)} renews`);
-    const part = i === 0 ? Math.max(0, daysBetween(todayISO(), to) + 1) / (b.getDate()) : 1;
-    const ev = r2(everyday * part), left = r2(income - bills - moves - allocOut - debt - ev);
-    rows.push({ label: fmtMonthYr(a), income, out: r2(bills + moves + allocOut + debt + ev), left, notes, i });
+    const part = i === 0 ? Math.max(0, daysBetween(todayISO(), to) + 1) / (pp ? daysBetween(pp.start, pp.end) + 1 : b.getDate()) : 1;
+    const ev = r2(everyday * part), start = i === 0 && haveNow != null ? haveNow : 0, left = r2(start + income - bills - moves - allocOut - debt - ev);
+    if (i === 0 && haveNow != null) notes.unshift(`💷 Starts from the ${money(haveNow, true)} in your account`);
+    const dm = x => { const d = parseISO(x); return `${d.getDate()} ${MONTHS[d.getMonth()]}`; };
+    const label = pp ? (i === 0 ? `Now to ${dm(to)}` : `${dm(pp.start)} – ${dm(pp.end)}`) : fmtMonthYr(a);
+    rows.push({ label, income, out: r2(bills + moves + allocOut + debt + ev), left, notes, i, pay: !!pp });
   }
   return { rows, everyday, fromLimits: !!limits };
 }
@@ -977,8 +992,8 @@ function yearAheadHTML() {
   if (!myIncomes().length && !myBills().length) return '';
   const ya = yearAhead();
   return `<div class="card"><h2>📅 The year ahead</h2>
-    <p class="tiny muted" style="margin-top:0">Your income, minus bills, money moved, debt payments and about ${money(ya.everyday, true)} a month of everyday spending (${ya.fromLimits ? 'your limits' : 'what you usually spend'}).</p>
-    <ul class="list year">${ya.rows.map(r => `<li style="cursor:default"><div class="grow"><div class="row between"><b>${r.label}${r.i === 0 ? ' <span class="tiny muted">(rest of)</span>' : ''}</b><span class="num ${r.left < 0 ? 'bad' : 'good'}">${r.left < 0 ? '−' : '+'}${money(Math.abs(r.left), true)}</span></div>${r.notes.length ? `<div class="tiny">${r.notes.join(' · ')}</div>` : ''}</div></li>`).join('')}</ul>
+    <p class="tiny muted" style="margin-top:0">${ya.rows[0] && ya.rows[0].pay ? "Each row runs payday to payday. " : ""}Your income, minus bills, money moved, debt payments and about ${money(ya.everyday, true)} a month of everyday spending (${ya.fromLimits ? 'your limits' : 'what you usually spend'}).</p>
+    <ul class="list year">${ya.rows.map(r => `<li style="cursor:default"><div class="grow"><div class="row between"><b>${r.label}${r.i === 0 && !r.pay ? ' <span class="tiny muted">(rest of)</span>' : ''}</b><span class="num ${r.left < 0 ? 'bad' : 'good'}">${r.left < 0 ? '−' : '+'}${money(Math.abs(r.left), true)}</span></div>${r.notes.length ? `<div class="tiny">${r.notes.join(' · ')}</div>` : ''}</div></li>`).join('')}</ul>
     ${ya.rows.some(r => r.left < 0) ? (() => { const sh = ya.rows.filter(r => r.left < 0), every = sh.length >= 6 && sh.every(r => r.notes.length || Math.abs(r.left - sh[sh.length - 1].left) < 1 || true); return `<p class="small bad" style="margin-bottom:0">⚠ ${sh.length >= 4 ? `${sh.length} of the next 12 months come up short, starting ${sh[0].label}.${ya.fromLimits ? ' Your limits are more than what\'s left after bills and debts: trim them a little in Budget.' : ' More goes out than comes in.'}` : `${sh.map(r => r.label).join(', ')} could come up short. Saving up a little before then would cover it.`}</p>`; })() : `<p class="small good" style="margin-bottom:0">Every month adds up. 👍</p>`}</div>`;
 }
 // the next five years: debts falling, then the same money building savings
@@ -1114,7 +1129,9 @@ function monthReview(offset = -1) {
   let interest = 0;
   for (const d of state.debts) interest += Math.max(sum(state.txns.filter(t => t.account === d.id && t.catId === 'interest' && inP(t)), t => t.amount), sum((d.log || []).filter(l => l.interest && !l.est && inP(l)), l => l.interest));
   interest += sum(state.txns.filter(t => !isDebtId(t.account) && t.catId === 'interest' && inP(t) && inScope(t, 'mine')), t => t.amount);
-  const paidDebts = r2(sum(state.txns.filter(t => t.catId === 'debtpay' && t.amount > 0 && inP(t) && inScope(t, 'mine')), t => t.amount));
+  const paidTx = id => sum(state.txns.filter(t => t.amount > 0 && t.debtId === id && !isDebtId(t.account) && inP(t) && inScope(t, 'mine')), t => t.amount);
+  const paidLog = d => sum((d.log || []).filter(l => l.kind === 'payment' && l.applied !== false && l.amount > 0 && inP(l)), l => l.amount);
+  const paidDebts = r2(sum(state.debts, d => Math.max(paidTx(d.id), paidLog(d))) + sum(state.txns.filter(t => t.catId === 'debtpay' && t.amount > 0 && !t.debtId && !isDebtId(t.account) && inP(t) && inScope(t, 'mine')), t => t.amount));
   const skipped = r2(sum((state.skips || []).filter(inP), x => x.amount));
   const own = state.txns.filter(t => inP(t) && inScope(t, 'mine') && !isDebtId(t.account) && t.source === 'import').map(t => t.date).sort();
   const any = own.length >= 5 && ownCover(pv.start, pv.end);
@@ -1151,11 +1168,13 @@ function reviewSheet() {
     <button class="btn block" style="margin-top:8px" data-act="review-done">Got it</button>`);
 }
 
+// already in a balance you typed (the app took it as gone out)
+const inTyped = (accId, key) => { const a = acct(accId); return !!(a && a.anchor && (a.anchor.paid || []).some(x => x.key === key)); };
 function comingUp(days) {
   const today = todayISO(), end = addDaysISO(today, days), out = [];
-  for (const u of upcomingBills(days)) if (!u.paid && u.date >= today) out.push({ date: u.date, name: u.b.name, emoji: u.b.emoji || '🧾', amount: -u.b.amount, account: accountName(u.b.accountId), accId: u.b.accountId, act: 'bill-form', id: u.b.id });
+  for (const u of upcomingBills(days)) if (!u.paid && u.date >= today && !inTyped(u.b.accountId, `b|${u.b.id}|${u.date}`)) out.push({ date: u.date, name: u.b.name, emoji: u.b.emoji || '🧾', amount: -u.b.amount, account: accountName(u.b.accountId), accId: u.b.accountId, act: 'bill-form', id: u.b.id });
   for (const inc of state.incomes) for (const d of incomeDates(inc, today, end)) if (!incomeArrived(inc, d)) out.push({ date: d, name: inc.name, emoji: inc.emoji || '💰', amount: inc.amount, account: accountName(inc.accountId), accId: inc.accountId, act: 'inc-form', id: inc.id });
-  for (const db of activeDebts()) if (db.payDay) { for (const d of debtDates(db, today, end).filter(d => !debtPaidNear(db, d))) out.push({ date: d, name: `${db.name} payment`, emoji: '💳', amount: -Math.min(plannedPayment(db), db.balance), account: accountName(payAccOf(db)) || 'your account', act: 'debt-form', id: db.id }); }
+  for (const db of activeDebts()) if (db.payDay) { for (const d of debtDates(db, today, end).filter(d => !debtPaidNear(db, d) && !inTyped(payAccOf(db), `d|${db.id}|${d}`))) out.push({ date: d, name: `${db.name} payment`, emoji: '💳', amount: -Math.min(plannedPayment(db), db.balance), account: accountName(payAccOf(db)) || 'your account', act: 'debt-form', id: db.id }); }
   return out.sort((a, b) => a.date.localeCompare(b.date));
 }
 
@@ -1164,7 +1183,7 @@ function setupSteps() {
   const skip = state.settings.setupSkip || {};
   const imported = id => state.txns.some(t => t.account === id && t.source === 'import');
   const own = state.accounts.filter(a => !isShared(a)), shared = state.accounts.filter(isShared);
-  const noRate = activeDebts().find(d => (!Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO())) || !plannedPayment(d));
+  const noRate = activeDebts().find(d => (!Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO())) || !plannedPayment(d)) || state.debts.find(d => !(Number(d.balance) > 0) && !d.closed && !(d.log || []).some(l => Number(l.balance) > 0 || l.kind === 'payment' || l.kind === 'statement'));
   const steps = [
     { k: 'own', title: 'Add your bank statements', why: 'Download them from your banking app or website (PDF or CSV) and pick them all at once: your account, the joint account and any cards. Or share them to this app from the banking app.', done: own.some(a => imported(a.id)), act: 'go-import', btn: 'Add statements' },
     { k: 'joint', title: 'Add the joint account', why: "Its bills and warnings are tracked, but it isn't counted as your money.", done: shared.some(a => imported(a.id)), act: 'go-import', btn: 'Add its statement', skip: "I don't have one" },
@@ -1243,11 +1262,12 @@ function needsYou() {
   if (NATIVE && !nativeAccess() && !(state.settings.dismissed || []).includes('native-access')) out.unshift({ icon: '🔔', html: `Let Finances read <b>Nationwide's payment notifications</b>, so payments are logged for you.`, act: 'native-access' });
   for (const g of splitGroups()) out.push({ icon: '🧩', html: `<b>${esc(splitBase(g[0]))}</b> is entered as ${g.length} separate debts. Merge them into one card with ${g.length} balances?`, act: 'merge-split', id: g.map(d => d.id).join(',') });
   for (const { d, x } of dealsEnding(45)) out.push({ icon: '⏰', html: `<b>${money(x.bal, true)}</b> at ${x.promo}% on <b>${esc(d.name)}</b> ends ${dealEndText(d, x)}, then ${x.after}%. Clear it or move it before then.`, act: 'debt-detail', id: d.id });
+  for (const d of state.debts) if (!(Number(d.balance) > 0) && !d.closed && !(d.log || []).some(l => Number(l.balance) > 0 || l.kind === 'payment' || l.kind === 'statement')) out.push({ icon: '💳', html: `What do you owe on <b>${esc(d.name)}</b>? It's at £0, so it's left out of what you owe and your debt plan.`, act: 'debt-form', id: d.id });
   for (const d of debtsWithoutPayment()) out.push({ icon: '💳', html: `How much do you pay on <b>${esc(d.name)}</b> each month? Without it, the app can't work out when it'll be paid off.`, act: 'debt-form', id: d.id });
   for (const d of activeDebts()) if (!Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO())) out.push({ icon: '💳', html: `What's the interest rate (APR) on <b>${esc(d.name)}</b>? It's on the statement.`, act: 'debt-form', id: d.id });
   // a name money went to (or came from) by transfer that the app can't place: you, or someone else?
-  const whos = {}; for (const t of state.txns) if (t.askWho) { const w = whos[t.askWho] || (whos[t.askWho] = { n: 0, out: 0, inn: 0, t }); w.n++; if (t.amount > 0) w.out += t.amount; else w.inn -= t.amount; }
-  for (const [k, w] of Object.entries(whos).slice(0, 2)) out.push({ icon: '🧑', html: `Who is <b>${esc(prettyDesc(w.t.desc) || k)}</b>? ${w.out ? `${money(w.out, true)} went to them` : ''}${w.out && w.inn ? ' and ' : ''}${w.inn ? `${money(w.inn, true)} came from them` : ''} by transfer. Tap to say if it's you or someone else.`, act: 'who', id: k });
+  const whos = {}; for (const t of state.txns) if (t.askWho && !t.pairedWith && !t.toAccount && !t.movedTo && t.catId !== 'transfer') { const w = whos[t.askWho] || (whos[t.askWho] = { n: 0, out: 0, inn: 0, t }); w.n++; if (t.amount > 0) w.out += t.amount; else w.inn -= t.amount; }
+  for (const [k, w] of Object.entries(whos).slice(0, 2)) out.push({ icon: '🧑', html: `Who is <b>${esc(whoName(w.t.desc) || k)}</b>? ${w.out ? `${money(w.out, true)} went to them` : ''}${w.out && w.inn ? ' and ' : ''}${w.inn ? `${money(w.inn, true)} came from them` : ''} by transfer. Tap to say if it's you or someone else.`, act: 'who', id: k });
   { const inc = mainIncome(); if (inc && inc.freq === 'monthly' && (inc.day || parseISO(inc.start).getDate()) > 3 && !state.settings.payMonth && !state.settings.askedMonthStart && (state.settings.monthStartDay || 1) === 1) out.push({ icon: '📅', html: `Run your month <b>payday to payday</b>? “This month”, your limits and the month review would then match when your pay lands.`, act: 'ask-paymonth' }); }
   const lb = state.settings.lastBackup;
   if (state.txns.length > 15 && (!lb || daysBetween(lb, todayISO()) > 30)) out.push({ icon: '💾', html: `Save a backup. Your data only lives on this phone${lb ? ` (last backup ${fmtDay(lb)})` : ''}.`, act: 'export' });
@@ -1260,7 +1280,7 @@ function stillMissed(a) {
   const out = [];
   for (const k of (a.anchor && a.anchor.pending) || []) {
     const [kind, id, d] = k.split('|');
-    if (kind === 'b') { const b = state.bills.find(x => x.id === id); if (b && b.accountId === a.id && !(b.settled || []).includes(d) && !billPaidNear(b, d)) out.push({ key: k, name: b.name, amount: b.amount, date: d, kind: 'bill', ref: { act: 'bill-form', id } }); }
+    if (kind === 'b') { const b = state.bills.find(x => x.id === id); if (b && b.accountId === a.id && !(b.settled || []).includes(d) && !billPaidNear(b, d)) out.push({ key: k, name: b.name, amount: b.amount, date: d, kind: b.toAccount || b.catId === 'savings' ? 'move' : 'bill', ref: { act: 'bill-form', id } }); }
     else { const db = state.debts.find(x => x.id === id); if (db && db.balance > 0 && !(db.settled || []).includes(d) && !debtPaidNear(db, d)) out.push({ key: k, name: `${db.name} payment`, amount: Math.min(plannedPayment(db), db.balance), date: d, kind: 'debt', ref: { act: 'debt-form', id } }); }
   }
   return out;
@@ -1305,8 +1325,15 @@ function typedAnchor(a, bal) {
   // How much ordinary spending could go unlogged in this many days. Beyond that, a shortfall is as unlikely as money nobody can account for.
   const days = Math.max(1, daysBetween(prev.date, today));
   const hist = everydayTx(addDaysISO(today, -90), addDaysISO(today, -1)).filter(t => t.account === a.id);
-  const usual = hist.length ? Math.max(0, sum(hist, t => t.amount)) / 90 : 20, allow = Math.max(250, usual * days * 2); // a big shop is ordinary
-  const spendCost = S => 0.25 * Math.min(S, allow) + Math.max(0, S - allow);
+  // averaged over the days your lines cover (not the recent days no statement reaches yet)
+  const seenDs = state.txns.filter(t => t.account === a.id && t.date >= addDaysISO(today, -90) && t.date < today).map(t => t.date).sort();
+  const span = seenDs.length ? Math.max(14, daysBetween(seenDs[0], seenDs[seenDs.length - 1]) + 1) : 90;
+  const usual = hist.length ? Math.max(0, sum(hist, t => t.amount)) / span : (seenDs.length ? 0 : 20), allow = Math.max(250, usual * days * 2); // a big shop is ordinary
+  // the everyday spending you'd expect in these days that isn't logged yet: a drop that size isn't a sign a payment went out
+  const logged = Math.max(0, sum(everydayTx(addDaysISO(prev.date, 1), today).filter(t => t.account === a.id), t => t.amount));
+  const E = Math.max(0, r2(usual * days - logged));
+  // spending varies a lot: anywhere from none to twice the usual is ordinary, beyond that it gets less and less likely
+  const spendCost = S => { const d = S - E; if (S < 0) return 0.1 * E - S; if (d <= 0) return -0.1 * d; if (d <= E) return 0.1 * d; return 0.1 * E + 0.25 * Math.min(d - E, allow) + Math.max(0, d - E - allow); };
   // which of the payments due went out: any combination (a bill can be late while a later one has gone),
   // a payment due before today that hasn't gone is a little unlikely, one due today may simply not have gone yet
   const cap = outs.length > 14 ? outs.length - 14 : 0;
@@ -1314,8 +1341,10 @@ function typedAnchor(a, bal) {
     let best = null; const free = outs.slice(cap), forced = sum(outs.slice(0, cap), x => x.amount);
     for (let m = 0; m < (1 << free.length); m++) {
       let B = forced, miss = 0, n = 0;
-      free.forEach((x, q) => { if (m & (1 << q)) { B += x.amount; n++; } else if (x.date < today) miss += 0.1 * x.amount; });
-      const r = r2(jump - (I - B)), cost = (r < 0 ? spendCost(-r) : r) + miss + 0.001 * n;
+      // a Direct Debit or standing order hardly ever fails to go out; a card payment you make yourself can be forgotten
+      free.forEach((x, q) => { if (m & (1 << q)) { B += x.amount; n++; } else if (x.date < today) miss += (x.key.startsWith('b|') ? 6 : 0) + 0.1 * x.amount; });
+      // a balance the payments explain to the penny (nothing unlogged) is far likelier than ordinary spending landing on exactly that sum
+      const r = r2(jump - (I - B)), cost = spendCost(-r) + miss + 0.001 * n - (Math.abs(r) < 0.005 && free.length ? 0.1 * E + 5 : 0);
       if (!best || cost < best.cost - 0.0005) best = { cost, m, r };
     }
     return best || { cost: 0, m: 0, r: jump - I };
@@ -1333,10 +1362,11 @@ function typedAnchor(a, bal) {
   let chosen = [...sure, ...(bestSet ? bestSet.inn : [])], I = bestSet ? bestSet.I : I0, pick = bestSet ? bestSet.pk : pickOuts(I0);
   // a small payment next to a lot of spending that can't be explained anyway: count it in (the safer mistake)
   for (const x of maybe) if (!chosen.includes(x) && pick.r < -allow && x.amount <= 0.25 * -pick.r) { chosen.push(x); I += x.amount; pick = pickOuts(I); }
-  // what was guessed about things due in the last couple of days, so you can be asked to check
-  const near = addDaysISO(today, -2);
+  // what was guessed about everything due since the last balance, so you can be asked to check
   an.ask = [...maybe.map(x => ({ k: x.k, kind: 'in', name: x.name, amount: x.amount, date: x.date, yes: chosen.includes(x) })),
-    ...outs.slice(cap).map((x, q) => ({ k: x.key, kind: 'out', name: x.name || 'Payment', amount: x.amount, date: x.date, yes: !!(pick.m & (1 << q)) })).filter(x => x.date >= near)];
+    ...outs.slice(cap).map((x, q) => ({ k: x.key, kind: 'out', name: x.name || 'Payment', amount: x.amount, date: x.date, yes: !!(pick.m & (1 << q)) }))];
+  an.from = prev.date; an.left = r2(pick.r);
+  an.base = { ...prev }; delete an.base.base;
   an.incs = [...kept, ...chosen.map(x => x.k)];
   an.pending = [...outs.slice(cap).filter((_, q) => !(pick.m & (1 << q))).map(x => x.key)];
   an.paid = outs.filter(x => !an.pending.includes(x.key)).map(x => ({ key: x.key, amount: x.amount, date: x.date }));
@@ -1346,13 +1376,23 @@ function typedAnchor(a, bal) {
 // a card or loan payment the new balance shows went out: take it off what you owe too
 function finishTyped(a) {
   const an = a.anchor; if (!an || !an.paid) return;
-  for (const x of an.paid) { if (!x.key.startsWith('d|')) continue; const db = state.debts.find(d => d.id === x.key.split('|')[1]); if (db) applyDebtPayment(db, x.amount, x.date, 'typed', `typed|${x.key}`); }
+  for (const x of an.paid) {
+    if (!x.key.startsWith('d|')) continue; const db = state.debts.find(d => d.id === x.key.split('|')[1]); if (!db) continue;
+    const key = `typed|${a.id}|${x.key}`;
+    if (applyDebtPayment(db, x.amount, x.date, 'typed', key) !== false) { const l = (db.log || []).find(l => l.key === key); if (l) { l.at = an.at; if (an.from) l.from = an.from; l.to = an.date; } }
+  }
 }
 function setTyped(a, bal) {
+  // a balance typed again the same day that's higher than the first allows (a mistake put right): start again from the one before, taking back what the first one guessed
+  const prev = a.anchor;
+  if (prev && !prev.batch && prev.date === todayISO() && prev.base && prev.at && bal > balanceOf(a) + 0.005) {
+    unapplyDebtLines(l => String(l.key || '').startsWith(`typed|${a.id}|`) && l.at === prev.at);
+    a.anchor = prev.base;
+  }
   a.anchor = typedAnchor(a, bal);
   if (a.anchor.ask && a.anchor.ask.length) (ui.askTyped = ui.askTyped || []).push(a.id); else finishTyped(a);
 }
-// "Has your pay come in? Has the mortgage gone out?": check the guess for anything due in the last couple of days
+// "Has your pay come in? Has the mortgage gone out?": check the guess for everything due since the last balance
 function askTypedSheet() {
   const id = (ui.askTyped || []).shift(), a = id && acct(id); if (!a || !a.anchor || !a.anchor.ask) return;
   openSheet(`<h2>Quick check: ${esc(a.name)}</h2><p class="small" style="margin-top:0">So your numbers are right, tick what's already in the ${money(a.anchor.amount, true)} you typed.</p>
@@ -1423,10 +1463,13 @@ function ownMoveTarget(desc, account, amount, date) {
   const named = others.filter(a => {
     const words = (String(a.name || '').toUpperCase().match(/[A-Z]{3,}/g) || []).filter(w => !OWN_GENERIC.test(w));
     if (!words.length || !words.every(w => hasWord1(D, w))) return false;
-    const rest = (D.match(/[A-Z]{3,}/g) || []).filter(w => !words.includes(w) && !OWN_GENERIC.test(w) && !/^(FROM|TRANSFER|TFR|TRF|STANDING|ORDER|SAVE|MOVE|MOBILE|ONLINE|BANKING|APP|REF|FPS|FPI|FPO|BGC|STO|FASTER|PAYMENT|PAYMENTS|INTERNAL|FUND|FUNDS|CREDIT|SAVINGS|SPACE)$/.test(w));
+    const rest = (D.match(/[A-Z]{3,}/g) || []).filter(w => !words.includes(w) && !OWN_GENERIC.test(w) && !/^(FROM|TRANSFER|TFR|TRF|STANDING|ORDER|SAVE|MOVE|MOBILE|ONLINE|BANKING|APP|REF|FPS|FPI|FPO|BGC|STO|FASTER|PAYMENT|PAYMENTS|INTERNAL|FUND|FUNDS|CREDIT|SAVINGS|SPACE|SOC|SOCIETY|BLDG)$/.test(w));
     // a shop or bank with the same name as the account ("TESCO" for "Tesco Saver", "HALIFAX" for "Halifax saver") is not a move
     if (OWN_BANKS.test(words.join(' ')) && !STRONG_MOVE.test(D) && !(/FASTER PAYMENT|\bFPS\b|\bFPO\b|\bFPI\b/.test(D) && rest.length === 0 && !/\bDD\b|DIRECT DEBIT|CARD/.test(D))) return false;
     if (BUILTIN_RULES.some(([re, id]) => !['savings', 'transfer'].includes(id) && re.test(words.join(' ')))) { if (!STRONG_MOVE.test(D)) return false; }
+    // a long number on the line that isn't this account's own number: another account (a mortgage or loan with the same society)
+    { const own4 = (a.ids || []).map(f => (String(f).match(/^(?:acc:\d*|l4:)(\d{4})/) || [])[1]).filter(Boolean), nums = D.match(/\b\d{6,}\b/g) || [];
+      if (nums.length && own4.length && !nums.some(n => own4.some(x => n.endsWith(x)))) return false; }
     // a one-word name ("Car", "Holiday") needs the pot wording right next to it: "TO HOLIDAY", "CAR SPACE", "Space: Car"
     if (words.length === 1 && STRONG_MOVE.test(D)) {
       const w = reEsc(words[0]);
@@ -1437,7 +1480,13 @@ function ownMoveTarget(desc, account, amount, date) {
     const potLike = !(a.ids || []).length && !state.txns.some(t => t.account === a.id && t.source === 'import');
     const own4 = (a.ids || []).map(f => (String(f).match(/^(?:acc:\d*|l4:)(\d{4})/) || [])[1]).filter(Boolean), nums = D.match(/\b\d{6,}\b/g) || [];
     if (nums.length && own4.length && !nums.some(n => own4.some(x => n.endsWith(x)))) return false;
-    const societyLine = /\b(BS|B\/S|BLDG SOC|BUILDING SOC(IETY)?)\b/.test(D) || /\b\d{6,}\b/.test(D); // "OAKMOOR BS 4471209": your savings account's own number
+    // "OAKMOOR BS 4471209": your savings account's own number. With no number known for it, a long number could be a mortgage or loan there: not a move on its own
+    if (nums.length && !own4.length && !STRONG_MOVE.test(D) && !potLike) {
+      // unless this account has had money of exactly this amount come in before (the same monthly move)
+      const amt = Math.abs(Number(amount) || 0);
+      if (!(amt && state.txns.some(t => t.account === a.id && t.amount < 0 && Math.abs(t.amount + amt) < 0.01))) return false;
+    }
+    const societyLine = /\b(BS|B\/S|BLDG SOC|BUILDING SOC(IETY)?)\b/.test(D) || /\b\d{6,}\b/.test(D);
     return STRONG_MOVE.test(D) ? rest.length <= 2 : (potLike || societyLine) && rest.length === 0 && !/\bBP\b|\bDD\b|DIRECT DEBIT|\bCARD\b/.test(D);
   });
   if (named.length === 1) return named[0].id;
@@ -1448,7 +1497,24 @@ function ownMoveTarget(desc, account, amount, date) {
   return null;
 }
 const MOVE_WORDS = /STANDING ORDER|\bS\/?O\b|\bFPS\b|\bFPI\b|\bFPO\b|FASTER PAYMENT|TRANSFER|\bTFR\b|\bTO\b|\bFROM\b|\bBGC\b|BANK CREDIT|MOBILE|ONLINE|\bBILL PAYMENT\b|\bBP\b/i;
+const WHO_SKIP = /^(MR|MRS|MS|MISS|DR|MX|THE|AND|FOR|REF|TRANSFER|TFR|TRF|ONLINE|MOBILE|BANK|FPS|FPO|FPI|FROM|TO|SO|STO|BGC|BACS|DD|BP|FT|PAYMENT|PAYMENTS|STANDING|ORDER|FASTER|CREDIT|DEBIT|REFERENCE|VIA|BILL|BILLS|MANDATE|NO|RENT|MONEY|FOOD|CASH|LOAN|GIFT|XMAS|CHRISTMAS|BIRTHDAY|BDAY|HOLIDAY|HOLS|THANKS|THANK|YOU|PAYBACK|BACK|SHARE|HALF|HOUSE|HOUSEKEEPING|PETROL|FUEL|DINNER|LUNCH|TICKET|TICKETS|POCKET|SAVE|OWED|OWE|PAY|PAID|INV|INVOICE|MUM|DAD|FOR|ACC|ACCT|SENT|TFR)$/;
+const whoWords = D => (String(D || '').toUpperCase().match(/[A-Z]+/g) || []).filter(w => (w.length === 1 || w.length >= 3) && !WHO_SKIP.test(w));
+const whoHas = (key, words) => { const ks = String(key || '').split(' ').filter(Boolean); return ks.length > 0 && ks.every(w => words.includes(w)); };
+// a name you said is you (or someone else) on a line worded differently: "S PENHALLOW FPO", "TRANSFER TO S PENHALLOW RENT"
+function applyOwnNames() {
+  const mine = state.settings.ownNames || []; if (!mine.length) return 0;
+  const own = new Set(state.accounts.map(a => a.id)); let n = 0;
+  for (const t of state.txns) {
+    if (t.source !== 'import' || t.userCat || t.catId === 'transfer' || t.toAccount || t.pairedWith || !own.has(t.account) || ['debtpay', 'refund', 'interest', 'fees'].includes(t.catId)) continue;
+    if (!/\b(?:TO|FROM|FPO|FPI|FPS|SO|STO|TFR|TRF|TRANSFER|FASTER|BGC|BACS|BP)\b/i.test(t.desc || '')) continue;
+    const ws = whoWords(t.desc); if (!mine.some(k => whoHas(k, ws))) continue;
+    t.catId = 'transfer'; delete t.askWho; n++;
+  }
+  return n;
+}
+const whoName = desc => whoWords(desc).map(w => w.length === 1 ? w : w[0] + w.slice(1).toLowerCase()).join(' ');
 function pairOwnTransfers() {
+  applyOwnNames();
   const own = new Set(state.accounts.filter(a => !isDebtId(a.id)).map(a => a.id)); if (own.size < 2) return 0;
   const used = new Set(state.txns.filter(t => t.pairedWith).map(t => t.id)); let n = 0;
   const cand = state.txns.filter(t => own.has(t.account) && !used.has(t.id) && Math.abs(t.amount) >= 1 && !['debtpay', 'refund'].includes(t.catId) && (!t.billId || !!ownMoveTarget(t.desc, t.account) || /STANDING ORDER|\bS\/O\b|TRANSFER|\bTFR\b/i.test(t.desc || '')) && !t.debtId && !CARD_BUY.test(String(t.desc || '').toUpperCase()) && !/DIRECT DEBIT|\bDD\b|\bD\/D\b/i.test(t.desc || ''));
@@ -1489,14 +1555,17 @@ function pairOwnTransfers() {
     if (t.source !== 'import' || t.catId !== 'transfer' || t.toAccount || t.pairedWith || t.movedTo || !own.has(t.account)) continue;
     const a = state.accounts.find(x => x.id === t.account); if (!a || ['savings', 'investment'].includes(a.type)) continue;
     const D = String(t.desc || '').toUpperCase();
-    if (t.userCat || /SAVINGS?|SAVER|\bISA\b|JOINT|\bPOT\b|SPACE|OWN ACCOUNT|\bINTERNAL\b|\bA\/C\b|\b\d{6,}\b|MONEYBOX|VANGUARD|TRADING ?212|\bT212\b|FREETRADE|NUTMEG|\bPLUM\b|\bCHIP\b|HARGREAVES|AJ BELL|INVEST|PREMIUM BOND|NS ?& ?I|NSANDI|MARCUS|RAISIN|CHASE|KROO|ZOPA/.test(D) || ownMoveTarget(t.desc, t.account)) continue;
+    const soc = state.accounts.find(o => o.id !== t.account && (o.ids || []).some(f => /^(?:acc:\d*|l4:)\d{4}/.test(f)) && (String(o.name || '').toUpperCase().match(/[A-Z]{3,}/g) || []).filter(w => !OWN_GENERIC.test(w)).some(w => hasWord1(D, w)));
+    if (soc && /\b(BS|B\/S|BLDG SOC|BUILDING SOC(IETY)?)\b/.test(D) && /\b\d{6,}\b/.test(D) && t.amount > 0 && !t.userCat && !ownMoveTarget(t.desc, t.account)) { t.catId = 'other'; continue; }
+    if (t.userCat || /\bSAVINGS?\b|\bSAVER\b|\bISA\b|\bJOINT\b|\bPOT\b|\bSPACES?\b|OWN ACCOUNT|\bINTERNAL\b|\bA\/C\b|\b\d{6,}\b|MONEYBOX|VANGUARD|TRADING ?212|\bT212\b|FREETRADE|NUTMEG|\bPLUM\b|\bCHIP\b|HARGREAVES|AJ BELL|WEALTHIFY|MONEYFARM|WEALTHSIMPLE|\bMOOLA\b|EVESTOR|INTERACTIVE INVESTOR|FIDELITY|\bETORO\b|LIGHTYEAR|\bINVEST(?:MENTS?|ING)?\b|PREMIUM BONDS?|NS ?& ?I|NSANDI|MARCUS BY GOLDMAN|GOLDMAN SACHS|\bMARCUS\b(?!\s+(?!BANK\b|SAVINGS?\b|BY\b|ONLINE\b)[A-Z]{2,})|\bRAISIN\b|(?<!\b[A-Z] )\bCHASE\b(?!\s+(?!UK\b|BANK\b|SAVER\b|SAVINGS?\b|ACCOUNT\b)[A-Z]{2,})|\bKROO\b|\bZOPA\b|REVOLUT|TRANSFERWISE|(?<!\b[A-Z] )\bWISE\b(?!\s+(?!PAYMENTS?\b|EUROPE\b|ACCOUNT\b)[A-Z]{2,})|PAYPAL|COINBASE|\bLHV\b|CHILD TRUST|\bCTF\b|JUNIOR ISA|\bJISA\b|\bLISA\b/.test(D) || ownMoveTarget(t.desc, t.account)) continue;
     if (!/\b(?:TO|FROM)\b/.test(D)) continue;
-    const names = (D.match(/[A-Z]{3,}/g) || []).filter(w => !STOP.test(w) && !OWN_GENERIC.test(w) && !ownWords.has(w) && !/^(THE|AND|FOR|REF|TRANSFER|TFR|TRF|ONLINE|MOBILE|BANK|FPS|FPO|FPI)$/.test(w));
-    if (!names.length) continue;
+    const long = (D.match(/[A-Z]{3,}/g) || []).filter(w => !STOP.test(w) && !OWN_GENERIC.test(w) && !ownWords.has(w) && !/^(THE|AND|FOR|REF|TRANSFER|TFR|TRF|ONLINE|MOBILE|BANK|FPS|FPO|FPI)$/.test(w));
+    if (!long.length) continue;
+    const names = whoWords(D).filter(w => w.length === 1 || long.includes(w));
     const who = [...new Set(names)].sort().join(' ');
-    if ((state.settings.ownNames || []).includes(who)) continue; // you said it's you: your own account the app doesn't track
+    if ((state.settings.ownNames || []).some(k => whoHas(k, names))) continue; // you said it's you: your own account the app doesn't track
     t.catId = t.amount > 0 ? 'other' : 'income';
-    if (!(state.settings.otherNames || []).includes(who)) t.askWho = who;
+    if (!(state.settings.otherNames || []).some(k => whoHas(k, names))) t.askWho = who;
   }
   return n;
 }
@@ -1628,6 +1697,7 @@ function applyCardLines(debt, rows, batch) {
 // (estimates are dropped and worked out again from the new statement on save)
 function balanceAfterStatement(d, sd, closing) {
   d.log = (d.log || []).filter(l => !(l.kind === 'interest' && l.est)); delete d.accruedTo;
+  for (const l of d.log) if (l.kind === 'payment' && l.date > sd) delete l.noEst;
   const later = sum(d.log.filter(l => l.kind === 'payment' && l.applied !== false && l.amount > 0 && l.date > sd), l => l.amount);
   const charges = sum(d.log.filter(l => l.kind === 'charge' && l.date > sd), l => l.amount);
   // keep only the purchases after the statement in the log's running total; earlier ones are in the closing balance
@@ -1645,6 +1715,8 @@ function unapplyDebtLines(pred) {
       if (l.kind === 'statement' && l.applied && l.prevBalance != null) { d.log = d.log.filter(x => !(x.kind === 'interest' && x.est && !pred(x))); delete d.accruedTo; setDebtBalance(d, l.prevBalance); if ('prevMin' in l && l.min != null) { if (l.prevMin != null) d.minPayment = l.prevMin; else delete d.minPayment; } }
     }
     d.log = d.log.filter(l => !pred(l));
+    // a typed-balance guess this line had replaced comes back
+    for (const g of d.log) if (g.kind === 'replaced' && mine.some(l => l.key && l.key === g.replacedBy)) { g.kind = 'payment'; delete g.replacedBy; setDebtBalance(d, r2((Number(d.balance) || 0) - g.amount)); }
   }
 }
 function unapplyBatch(id) {
@@ -1674,7 +1746,8 @@ function moveImport(id, to) {
   const m = state.imports.find(x => x.id === id); if (!m || !to || to === m.accountId) return closeSheet();
   const from = m.accountId;
   // what this statement did to a card or loan comes off it, and is done again on the right one
-  const stmtLog = state.debts.flatMap(d => (d.log || []).filter(l => l.kind === 'statement' && l.batch === id))[0];
+  const stmtLog = state.debts.flatMap(d => (d.log || []).filter(l => l.kind === 'statement' && l.batch === id))[0] || m.stmt;
+  if (stmtLog) m.stmt = { date: stmtLog.date, balance: stmtLog.balance, interest: stmtLog.interest, min: stmtLog.min };
   unapplyDebtLines(l => l.batch === id);
   for (const t of state.txns) if (t.batch === id) { t.account = to; if (t.key) t.key = t.key.replace(/^[^|]*\|/, to + '|'); if (t.toAccount === to) delete t.toAccount; }
   m.accountId = to;
@@ -1869,7 +1942,7 @@ function viewSpending() {
   const spent = sumKind(tx, 'spend');
   // 6-month trend ending at this period
   const bars = [];
-  for (let i = 5; i >= 0; i--) { const q = periodFor(ui.offset - i); bars.push({ x: MONTHS[(q.startD.getMonth() + (q.startD.getDate() > 1 ? 1 : 0)) % 12], label: q.label, y: sumKind(txnsIn(q, scope), 'spend') }); }
+  for (let i = 5; i >= 0; i--) { const q = periodFor(ui.offset - i); bars.push({ x: q.startD.getDate() > 1 ? `${q.startD.getDate()} ${MONTHS[q.startD.getMonth()]}` : MONTHS[q.startD.getMonth()], label: q.label, y: sumKind(txnsIn(q, scope), 'spend') }); }
   if (ui.filterCat) tx = tx.filter(t => t.catId === ui.filterCat);
   if (ui.filterAcc) tx = tx.filter(t => t.account === ui.filterAcc || t.toAccount === ui.filterAcc);
   if (ui.search) { const q = ui.search.toUpperCase(); tx = tx.filter(t => `${t.note} ${t.desc}`.toUpperCase().includes(q)); }
@@ -2117,12 +2190,13 @@ function updateBoost() {
 // "mine" = paid into / out of your own accounts; shared accounts (joint) are summed separately
 const sharedAcc = id => isShared(state.accounts.find(a => a.id === id));
 const myIncomes = () => state.incomes.filter(i => !sharedAcc(i.accountId));
-const myBills = () => state.bills.filter(b => !b.toAccount && !sharedAcc(b.accountId));
+const putAside = b => !b.toAccount && b.catId === 'savings';
+const myBills = () => state.bills.filter(b => !b.toAccount && !putAside(b) && !sharedAcc(b.accountId));
 const incomeMonthly = () => Number(state.settings.income) || r2(sum(myIncomes(), perMonth));
 const allocMonthly = shared => r2(sum(myIncomes(), inc => sum(allocPlan(inc, inc.amount).filter(p => !!sharedAcc(p.to) === shared), p => p.amount) * (FREQ[inc.freq] || FREQ.monthly).perMonth));
 const movesMonthly = () => allocMonthly(false);
 const toSharedMonthly = () => r2(sum(state.bills.filter(b => b.toAccount && sharedAcc(b.toAccount) && !sharedAcc(b.accountId)), perMonth) + allocMonthly(true));
-const toSavingsMonthly = () => r2(sum(state.bills.filter(b => b.toAccount && !sharedAcc(b.toAccount) && !sharedAcc(b.accountId)), perMonth));
+const toSavingsMonthly = () => r2(sum(state.bills.filter(b => ((b.toAccount && !sharedAcc(b.toAccount)) || putAside(b)) && !sharedAcc(b.accountId)), perMonth));
 // money coming into an account that's really one of your own regular moves into it (seen from both statements)
 const dupOfMove = inc => state.bills.some(b => b.toAccount && b.toAccount === inc.accountId && FREQ[b.freq] === FREQ[inc.freq] && Math.abs(b.amount - inc.amount) <= Math.max(1, inc.amount * 0.02));
 function sharedMonth(a) {
@@ -2225,7 +2299,7 @@ function usualPlaces(accId) {
   // places from the account you're paying from: joint-account shops don't crowd your own
   const sh = isShared(acct(accId)), since = addDaysISO(todayISO(), -120), m = {};
   for (const t of state.txns) {
-    if (accId && !isDebtId(accId) && isShared(acct(t.account)) !== sh) continue;
+    if (accId && (isDebtId(accId) ? isShared(acct(t.account)) : isShared(acct(t.account)) !== sh)) continue;
     if (t.date < since || !(t.amount > 0) || t.toAccount || kindOf(t) !== 'spend' || ['bills', 'housing', 'subs', 'interest'].includes(t.catId) || state.bills.some(b => billMatch(b, t))) continue;
     const name = t.note || prettyDesc(t.desc); if (!name || name.length > 24) continue;
     const e = m[name] || (m[name] = { name, n: 0, last: '', catId: t.catId });
@@ -2474,6 +2548,7 @@ function addManualTxn(t, isIn) {
 /* ---------- payment notifications, e.g. "You've spent £4.50 at GREGGS" ---------- */
 // "Jane sent you £20", "J Bloggs sent £45 to you", "Your joint account: Jane Bloggs sent £300"
 const SENT_TO_YOU = /^(?!.*\b(?:later|reminder|request(?:ed|s)?|owe)\b).*(?:\b(?:sent|paid|transferred)\s+you\b|\bto\s+you\b(?!r)|^\s*[Yy]our\s+[A-Za-z ]*account\s*:\s*[A-Z][A-Za-z'.-]*(?:\s+[A-Z][A-Za-z'.-]*){0,3}\s+(?:has\s+)?(?:sent|paid|transferred)\b(?!.*\bto\b)|^\s*(?!(?:[Yy]ou|[Yy]ou've|[Yy]ouve|[Ss]ent|[Pp]ayment|[Aa]|[Yy]our|[Ww]e|[Tt]ransfer|[Mm]oney|[Cc]ard|[Dd]irect|[Ss]tanding|[Rr]ent|[Bb]ill)\b)[A-Z][A-Za-z'.-]*(?:\s+[A-Z][A-Za-z'.-]*){0,3}\s+(?:has\s+)?(?:sent|paid|transferred)\s+(?:you\s+)?£?\s?[\d,.]+\s+(?:in)?to\s+your\b)/;
+const SENT_BARE = /^\s*(?!(?:You|You've|Youve|Your|We|Payment|Sent|Transfer|Money|Card|Direct|Standing|Rent|Bill|A|PayPal|Klarna|Clearpay)\b)[A-Z][A-Za-z'.-]*(?:\s+[A-Z][A-Za-z'.-]*){0,3}\s+(?:has\s+)?(?:sent|transferred)\s+(?:you\s+)?£\s?[\d,]+(?:\.\d{1,2})?\s*(?:[.!]|$)/;
 const PAY_IN_RE = /\b(received|paid in|paid into|credited|credit of|deposit(?:ed)?|refund(?:ed)?|came in|money in|incoming)\b/i;
 const PAY_OUT_RE = /\b(spent|spend|paid|payment|purchase|debit(?:ed)?|withdrawn|withdrawal|sent|transaction|direct debit|standing order|taken|went out|money out|outgoing)\b/i;
 const NOTE_JUNK = /^(nationwide|nationwide building society|now|\d+\s*(m|min|mins|h|hr|hrs)( ago)?|yesterday|today|\d{1,2}:\d{2}( ?[ap]m)?)$/i;
@@ -2485,17 +2560,23 @@ function cleanPayee(x) {
 function parsePaymentNotes(text) {
   const lines = String(text || '').split(/\n+/).map(l => l.replace(/\s+/g, ' ').trim()).filter(Boolean), out = [];
   for (let i = 0; i < lines.length; i++) {
-    const L = lines[i], m = L.match(/£\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/);
+    const L = lines[i].replace(/\b(?:your\s+)?(?:new\s+|available\s+|current\s+|account\s+)?balance\s*(?:is|was|of|now|:)?\s*(?:now\s+)?£\s?[\d,]+(?:\.\d{1,2})?/gi, ' ').replace(/\b(?:you(?:'ve| have)\s+)?£\s?[\d,]+(?:\.\d{1,2})?\s+left\b/gi, ' ').replace(/\s+/g, ' ').trim();
+    const m = L.match(/£\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)/);
     if (!m) continue;
+    if (/\b(?:is|are)\s+due\b|\bdue\s+(?:tomorrow|today|on|in|soon)\b|\bupcoming\b|\bcoming up\b|\bwill\s+(?:be\s+(?:taken|paid|collected)|leave|go out)\b|\bscheduled\b|\byou\s+owe\b|\blow balance\b/i.test(L)) continue;
+    // someone paying someone else ("Jane sent £20 to Tom"): nothing to do with your money
+    if (/^\s*(?!(?:You|You've|Youve|Your|We|Payment|PayPal|Klarna|Clearpay|Laybuy|Apple|Google|Amazon|Revolut|Monzo|Starling|Wise|Curve)\b)[A-Z][A-Za-z'.-]*(?:\s+[A-Z][A-Za-z'.-]*){0,2}\s+(?:has\s+)?(?:sent|transferred)\s+£\s?[\d,.]+\s+to\s+(?!you\b|your\b)[A-Z]/.test(L)) continue;
     const amount = r2(parseFloat(m[1].replace(/,/g, ''))); if (!(amount > 0) || amount > 100000) continue;
     if (/\b(reminder|request(?:ed|s)?|owes? you|pay .* later)\b/i.test(L)) continue; // a reminder or a request, not money that moved
     const before = L.slice(0, m.index), after = L.slice(m.index + m[0].length), near = `${lines[i - 1] && !/£/.test(lines[i - 1]) && lines[i - 1].length < 40 ? lines[i - 1] : ''} ${L}`;
     let payee = (after.match(/\b(?:at|to|from|with|in)\s+(.+)/i) || [])[1] || (before.match(/\b(?:at|to|from|with)\s+(.+?)\s*(?:of|for)?\s*$/i) || [])[1] || '';
     payee = cleanPayee(payee);
     if (!payee) { const nx = lines[i + 1] || ''; if (nx && !/£/.test(nx) && !NOTE_JUNK.test(nx) && !PAY_OUT_RE.test(nx) && nx.length < 60) payee = cleanPayee(nx); }
-    if (!payee) { const rest = cleanPayee(after.replace(/^\s*(?:at|to|from|with|in)\s+/i, '')); if (rest && /[A-Za-z]{3}/.test(rest)) payee = rest; }
-    const isIn = PAY_IN_RE.test(L) || SENT_TO_YOU.test(L) || (!PAY_OUT_RE.test(L) && PAY_IN_RE.test(near));
-    if (SENT_TO_YOU.test(L)) { const who = L.replace(/^\s*[Yy]our\s+[A-Za-z ]*account\s*:\s*/, '').match(/^([A-Z][A-Za-z'.-]*(?:\s+[A-Z][A-Za-z'.-]*){0,3})\s+(?:has\s+)?(?:sent|paid|transferred)\b/); if (who && !/^(You|Sent)\b/.test(who[1])) payee = who[1]; else if (/^you$/i.test(payee)) payee = ''; }
+    const subj = L.match(/^\s*(?!(?:You|You've|Youve|Your|We|Payment|Sent|Transfer|Money|Card|A)\b)([A-Z][A-Za-z'&.-]*(?:\s+[A-Za-z'&.-]+){0,3}?)\s+(?:was\s+|has\s+been\s+)?paid\s+£/);
+    if ((!payee || /^by\b/i.test(payee)) && subj) payee = subj[1];
+    if (!payee) { const rest = cleanPayee(after.replace(/^\s*(?:at|to|from|with|in)\s+/i, '')); if (rest && /[A-Za-z]{3}/.test(rest) && !/^by\b/i.test(rest)) payee = rest; }
+    const isIn = PAY_IN_RE.test(L) || SENT_TO_YOU.test(L) || SENT_BARE.test(L) || (!PAY_OUT_RE.test(L) && PAY_IN_RE.test(near));
+    if (SENT_TO_YOU.test(L) || SENT_BARE.test(L)) { const who = L.replace(/^\s*[Yy]our\s+[A-Za-z ]*account\s*:\s*/, '').match(/^([A-Z][A-Za-z'.-]*(?:\s+[A-Z][A-Za-z'.-]*){0,3})\s+(?:has\s+)?(?:sent|paid|transferred)\b/); if (who && !/^(You|Sent)\b/.test(who[1])) payee = who[1]; else if (/^you$/i.test(payee)) payee = ''; }
     out.push({ amount, payee, isIn, text: near, worded: PAY_IN_RE.test(near) || PAY_OUT_RE.test(near) || /nationwide/i.test(near) });
   }
   return out;
@@ -2747,7 +2828,7 @@ function saveDebt(id) {
 }
 function debtDetail(id) {
   const d = state.debts.find(x => x.id === id); if (!d) return;
-  const log = [...d.log].sort((a, b) => b.date.localeCompare(a.date));
+  const log = d.log.filter(l => l.kind !== 'replaced').sort((a, b) => b.date.localeCompare(a.date));
   const interestLogged = r2(sum(d.log, l => l.interest));
   const yearAgo = iso(new Date(new Date().getFullYear() - 1, new Date().getMonth(), new Date().getDate()));
   const interest12 = r2(sum(d.log.filter(l => l.date >= yearAgo), l => l.interest));
@@ -3106,15 +3187,22 @@ function guessMapping(header, rows) {
   if (date < 0) { date = rows[0] ? rows[0].findIndex(c => parseDate(c)) : -1; if (date >= 0) used.add(date); }
   const balance = find([/^balance$/, /running balance/, /balance/], /available|previous|opening/);
   const amount = find([/^amount$/, /^amount ?\(gbp\)$/, /^value$/, /amount/, /value/], /local|balance|currency|debit|credit|paid|money|out|in\b/);
-  const debit = amount >= 0 ? -1 : find([/debit/, /paid out/, /money out/, /withdraw/, /^out$/]);
-  const credit = amount >= 0 ? -1 : find([/credit/, /paid in/, /money in/, /deposit/, /^in$/]);
-  const type = find([/^type$/, /^transaction type$/, /^dr\/?cr$/, /^debit ?\/ ?credit$/, /^in ?\/ ?out$/, /^credit ?\/ ?debit$/]);
+  let debit = amount >= 0 ? -1 : find([/debit/, /paid out/, /money out/, /withdraw/, /^out$/], /indicator|credit|^d ?\/ ?c$/);
+  let credit = amount >= 0 ? -1 : find([/credit/, /paid in/, /money in/, /deposit/, /^in$/], /indicator|debit|^c ?\/ ?d$/);
+  const type = find([/^type$/, /^transaction type$/, /^dr ?\/? ?cr$/, /^cr ?\/? ?dr$/, /^debit ?\/ ?credit$/, /^in ?\/ ?out$/, /^credit ?\/ ?debit$/, /indicator/, /^d ?\/ ?c$/, /^c ?\/ ?d$/, /debit.?credit/, /credit.?debit/]);
+  const state_ = find([/^state$/, /^status$/]), fee = find([/^fees?$/]);
+  // no header row: the amount is the first column of numbers (a second one is usually the balance)
+  let amount_ = amount, balance_ = balance;
+  if (amount < 0 && debit < 0 && credit < 0 && rows.length) {
+    const nums = header.map((_, j) => j).filter(j => !used.has(j) && j !== date && rows.filter(r => r[j] && parseAmount(r[j]) !== null && !parseDate(r[j]) && /\d\.\d{2}\b|^-?\d+$/.test(String(r[j]).trim().replace(/[£,]/g, ''))).length >= rows.length * 0.8);
+    if (nums.length) { amount_ = nums[0]; used.add(nums[0]); if (balance_ < 0 && nums[1] != null) { balance_ = nums[1]; used.add(nums[1]); } }
+  }
   let desc = find([/^name$/, /^description$/, /transaction description/, /counter ?party/, /description/, /narrative/, /details/, /merchant/, /payee/, /memo/, /reference/]);
   if (desc < 0) desc = header.findIndex((_, j) => !used.has(j) && rows.slice(0, 5).some(r => r[j] && parseAmount(r[j]) === null && !parseDate(r[j])));
   const ttype = type >= 0 ? type : find([/subcategory/, /^transaction type$/, /^type$/]);
   const ref = /counter ?party|^name$|payee/.test(H[desc] || '') ? find([/^reference$/, /reference/, /^notes?( and #tags)?$/]) : -1;
   const category = find([/^category$/]);
-  return { date, desc, amount, debit, credit, balance, type, ttype, ref, category };
+  return { date, desc, amount: amount_, debit, credit, balance: balance_, type, ttype, ref, category, state: state_, fee };
 }
 /* ---------- deleting or merging an account / card ---------- */
 const placeName = id => (acct(id) || state.debts.find(d => d.id === id) || {}).name || 'this';
@@ -3506,14 +3594,18 @@ function rawImportRows() {
   const us = parts.some(m => +m[2] > 12 && +m[1] <= 12) && !parts.some(m => +m[1] > 12);
   // a "Type" column (DEBIT / CREDIT) when every amount is positive
   const allPos = map.amount >= 0 && data.every(r => { const v = parseAmount(r[map.amount]); return v === null || v >= 0; });
-  const TYPE_IN = /^(CR|CREDIT|IN|DEPOSIT|PAID IN|MONEY IN|PAYMENT FROM|FPI|BGC|BANK CREDIT|REFUND|INTEREST)\b/i, TYPE_OUT = /^(DR|DEBIT|OUT|WITHDRAWAL|PAID OUT|MONEY OUT|PAYMENT TO|PURCHASE|DD|DIRECT DEBIT|SO|STANDING|DEB|FPO|CHG|CHARGE|POS|ATM|CARD)\b/i;
+  const TYPE_IN = /^(CR|CREDIT|IN|DEPOSIT|PAID IN|MONEY IN|PAYMENT FROM|FPI|BGC|BANK CREDIT|REFUND|INTEREST|C|CRDT|CRD)\b/i, TYPE_OUT = /^(DR|DEBIT|OUT|WITHDRAWAL|PAID OUT|MONEY OUT|PAYMENT TO|PURCHASE|DD|DIRECT DEBIT|SO|STANDING|DEB|FPO|CHG|CHARGE|POS|ATM|CARD|D|DBIT|DBT)\b/i;
   const byType = map.type >= 0 && allPos && data.filter(r => TYPE_IN.test(r[map.type] || '') || TYPE_OUT.test(r[map.type] || '')).length >= data.length * 0.8;
   for (const r of data) {
     const date = parseDate(r[map.date], us); if (!date) continue;
+    // a payment that was reversed, declined or never completed (Revolut's State column) didn't happen
+    if (map.state >= 0 && /^(REVERTED|DECLINED|FAILED|CANCELL?ED|REJECTED|PENDING_REVERSAL)$/i.test(String(r[map.state] || '').trim())) continue;
     let amt;
     if (byType && parseAmount(r[map.amount]) !== null) { const v = Math.abs(parseAmount(r[map.amount])); amt = TYPE_IN.test(r[map.type] || '') ? -v : v; }
     else if (map.amount >= 0) { const v = parseAmount(r[map.amount]); if (v === null) continue; amt = outPositive ? v : -v; }
     else { const d = parseAmount(r[map.debit]) || 0, c = parseAmount(r[map.credit]) || 0; if (!d && !c) continue; amt = Math.abs(d) - Math.abs(c); }
+    // a fee charged on top (Revolut's Fee column) is money out too
+    if (map.fee >= 0) { const f = parseAmount(r[map.fee]); if (f) amt += Math.abs(f); }
     amt = r2(amt); if (!amt) continue;
     let desc = (map.desc >= 0 ? r[map.desc] : '') || r.filter((c, j) => j !== map.date && j !== map.amount && j !== map.debit && j !== map.credit && j !== map.balance && c).join(' ');
     // the bank's own word for what kind of payment it was, when it says money moved between accounts
@@ -3711,11 +3803,14 @@ function viewImport() {
       ${summary}
       <p class="tiny muted">Change a category and similar ones change too, and it'll remember for next time.</p>
       <button class="btn primary block" data-act="imp-commit">Import ${inc.length}</button></div>
-      <div class="card">${shown.map((r, i) => `<div class="imp-row ${r.dup || r.likely ? 'dup' : ''}"><input type="checkbox" data-change="imp-inc" data-i="${i}" ${r.include ? 'checked' : ''} ${r.dup ? 'disabled' : ''} aria-label="Include"><div>
+      ${(() => { const rowH = (r, i) => `<div class="imp-row ${r.dup || r.likely ? 'dup' : ''}"><input type="checkbox" data-change="imp-inc" data-i="${i}" ${r.include ? 'checked' : ''} ${r.dup ? 'disabled' : ''} aria-label="Include"><div>
         <div class="row between"><span class="small grow" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(r.desc)}</span><b class="num small ${r.amount < 0 ? 'good' : ''}">${r.amount < 0 ? '+' + money(-r.amount) : money(r.amount)}</b></div>
         <div class="tiny muted">${fmtDay(r.date)}${r.dup || r.likely ? ' · already imported' : r.manual ? ' · probably added by hand already' : r.movedFrom ? (r.replaced ? ' · replaces the amount you added by hand' : ` · you added it to ${esc(r.movedName)}: it's moving here`) : ''}</div>
-        <select data-change="imp-cat" data-i="${i}">${catOptions(r.catId)}</select></div></div>`).join('')}
-        ${rows.length > shown.length ? `<p class="small muted">…and ${rows.length - shown.length} more (they'll be imported with their auto categories).</p>` : ''}</div>
+        <select data-change="imp-cat" data-i="${i}">${catOptions(r.catId)}</select></div></div>`;
+        const idx = rows.map((_, k) => k).slice(0, 400), need = idx.filter(k => rows[k].include && !rows[k].dup && rows[k].catId === 'other'), rest = idx.filter(k => !need.includes(k));
+        return (need.length ? `<div class="card"><h2>Check these first</h2><p class="tiny muted" style="margin-top:-6px">${need.length} the app couldn't sort. Pick a category (it'll remember), or leave them in Other.</p>${need.map(k => rowH(rows[k], k)).join('')}</div>` : '')
+          + `<div class="card">${need.length ? `<h2>The rest (${rest.length})</h2><p class="tiny muted" style="margin-top:-6px">These look right. No need to go through them unless you want to.</p>` : ''}${rest.map(k => rowH(rows[k], k)).join('')}
+        ${rows.length > shown.length ? `<p class="small muted">…and ${rows.length - shown.length} more (they'll be imported with their auto categories).</p>` : ''}</div>`; })()}
       <div class="btn-row"><button class="btn" data-act="imp-skip">Skip file</button><button class="btn primary" data-act="imp-commit">Import ${inc.length}</button></div>`;
   }
   return '';
@@ -4177,7 +4272,7 @@ function detectTransfers() {
   }
   return out;
 }
-const realBills = () => state.bills.filter(b => !b.toAccount);
+const realBills = () => state.bills.filter(b => !b.toAccount && !putAside(b));
 
 /* payday and "safe to spend" */
 function nextPayday() {
@@ -4221,7 +4316,7 @@ function forecast(a, days = 60, opts = {}) {
   const push = (d, amount, label, kind, ref) => ev.push({ date: d < today ? today : d, amount: r2(amount), label: d < today ? `${label} (due ${fmtDay(d)}, not seen yet)` : label, kind, ref, due: d });
   for (const b of state.bills) if (b.accountId === a.id || b.toAccount === a.id) for (const d of occurrences(b, from, end)) {
     if ((b.settled || []).includes(d)) continue;
-    if (b.accountId === a.id) { if (d <= soon && billPaidNear(b, d)) continue; push(d, -b.amount, b.name, b.toAccount ? 'move' : 'bill', { act: 'bill-form', id: b.id }); }
+    if (b.accountId === a.id) { if (d <= soon && billPaidNear(b, d)) continue; push(d, -b.amount, b.name, b.toAccount || b.catId === 'savings' ? 'move' : 'bill', { act: 'bill-form', id: b.id }); }
     else {
       // money moved in: already here if this account's own statement shows it, or its balance was set after it went
       const paid = d <= soon && billPaidNear(b, d), landed = d <= soon && state.txns.some(t => t.account === a.id && t.amount < 0 && Math.abs(-t.amount - b.amount) <= 1 && Math.abs(daysBetween(t.date, d)) <= 6);
@@ -4544,7 +4639,7 @@ function viewBills() {
   for (const b of renewalsSoon()) out += `<div class="banner warn">🔔 <b>${esc(b.name)}</b> renews ${dueText(b.renewal)} (${fmtDay(b.renewal)}). Worth comparing quotes before it auto-renews.</div>`;
   const pm = r2(sum(realBills(), perMonth)), up = upcomingBills(30), dueSum = r2(sum(up.filter(u => !u.paid && !u.b.toAccount), u => u.b.amount));
   if (bills.length) {
-    out += `<div class="card"><div class="row between"><div><div class="muted small">Bills add up to about</div><div class="hero-num num">${money(pm, true)}</div><div class="muted small">a month · ${money(pm * 12, true)} a year</div></div>
+    out += `<div class="card"><div class="row between"><div><div class="muted small">Bills add up to about</div><div class="hero-num num">${money(pm, true)}</div><div class="muted small">a month · ${money(pm * 12, true)} a year</div>${(() => { const j = r2(sum(realBills().filter(b => sharedAcc(b.accountId)), perMonth)); return j > 0.5 && j < pm - 0.5 ? `<div class="small" style="margin-top:4px">Yours <b>${money(r2(pm - j), true)}</b> · Joint <b>${money(j, true)}</b></div>` : ''; })()}</div>
       <div class="right"><div class="muted small">Due next 30 days</div><div class="big-num num">${money(dueSum, true)}</div></div></div></div>`;
   } else {
     out += `<div class="card"><h2>Your household bills</h2><p class="small muted" style="margin-top:0">Add each bill once: water, energy, council tax, insurance… The app then shows what's coming up, warns if an account could run low, and reminds you before insurance renews. Upload a bill below (a PDF, or a photo of a paper bill), or tap one to type it in:</p>
@@ -4736,11 +4831,12 @@ const actions = {
     }
     delete an.ask; finishTyped(a); save(); closeSheet(); render(); if ((ui.askTyped || []).length) setTimeout(askTypedSheet, 350); else toast('Thanks ✓'); },
   who: el => { const k = el.dataset.id, ts = state.txns.filter(t => t.askWho === k); if (!ts.length) return;
-    openSheet(`<h2>Who is ${esc(prettyDesc(ts[0].desc) || k)}?</h2><p class="small">${ts.length} payment${ts.length === 1 ? '' : 's'} by transfer, for example ${esc(ts[0].desc)} (${money(Math.abs(ts[0].amount), true)} on ${fmtDay(ts[0].date)}).</p>
+    openSheet(`<h2>Who is ${esc(whoName(ts[0].desc) || k)}?</h2><p class="small">${ts.length} payment${ts.length === 1 ? '' : 's'} by transfer, for example ${esc(ts[0].desc)} (${money(Math.abs(ts[0].amount), true)} on ${fmtDay(ts[0].date)}).</p>
       <button class="btn primary block" data-act="who-me" data-id="${esc(k)}">It's me: my own account the app doesn't track</button><p class="small muted">Then it's money moving, not spending or income.</p>
       <button class="btn block" data-act="who-other" data-id="${esc(k)}">Someone else</button><p class="small muted">Then money to them is spending and money from them is income.</p>`); },
   'who-me': el => { const k = el.dataset.id; state.settings.ownNames = [...new Set([...(state.settings.ownNames || []), k])];
-    for (const t of state.txns) if (t.askWho === k) {
+    const ownIds = new Set(state.accounts.map(a => a.id));
+    for (const t of state.txns) if (t.askWho === k || (!t.askWho && t.source === 'import' && ownIds.has(t.account) && !t.userCat && ['other', 'income', 'housing', 'gifts'].includes(t.catId) && /\b(?:TO|FROM|FPO|FPI|SO|STO|TFR|TRF|TRANSFER)\b/i.test(t.desc || '') && whoHas(k, whoWords(t.desc)))) {
       t.catId = 'transfer'; delete t.askWho; t.userCat = true;
     } save(); closeSheet(); render(); toast('Got it: counted as your own money moving'); },
   'who-other': el => { const k = el.dataset.id; state.settings.otherNames = [...new Set([...(state.settings.otherNames || []), k])]; for (const t of state.txns) if (t.askWho === k) delete t.askWho; save(); closeSheet(); render(); toast('Got it'); },
