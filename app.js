@@ -12,7 +12,7 @@ const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 // true inside the Finances Android app, which adds phone features (notifications, saving files)
 const NATIVE = !!window.FT_native;
-const APP_VERSION = 31;
+const APP_VERSION = 32;
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const r2 = n => Math.round((Number(n) || 0) * 100) / 100;
 const sum = (arr, f = x => x) => arr.reduce((a, x) => a + (Number(f(x)) || 0), 0);
@@ -1280,7 +1280,7 @@ function needsYou() {
   for (const d of activeDebts()) if (!Number(d.apr) && !(d.promoEnd && d.promoEnd >= todayISO())) out.push({ icon: '💳', html: `What's the interest rate (APR) on <b>${esc(d.name)}</b>? It's on the statement.`, act: 'debt-form', id: d.id });
   // a name money went to (or came from) by transfer that the app can't place: you, or someone else?
   const whos = {}; for (const t of state.txns) if (t.askWho && !t.pairedWith && !t.toAccount && !t.movedTo && t.catId !== 'transfer') { const w = whos[t.askWho] || (whos[t.askWho] = { n: 0, out: 0, inn: 0, t }); w.n++; if (t.amount > 0) w.out += t.amount; else w.inn -= t.amount; }
-  for (const [k, w] of Object.entries(whos).slice(0, 2)) out.push({ icon: '🧑', html: `Who is <b>${esc(whoName(w.t.desc) || k)}</b>? ${w.out ? `${money(w.out, true)} went to them` : ''}${w.out && w.inn ? ' and ' : ''}${w.inn ? `${money(w.inn, true)} came from them` : ''} by transfer. Tap to say if it's you or someone else.`, act: 'who', id: k });
+  for (const [k, w] of Object.entries(whos).slice(0, 2)) out.push({ icon: '🧑', html: `Who is <b>${esc((lineTitle(w.t.desc) ? lineTitle(w.t.desc)[0] + lineTitle(w.t.desc).slice(1).toLowerCase() + ' ' : '') + (whoName(w.t.desc) || k))}</b>? ${w.out ? `${money(w.out, true)} went to them` : ''}${w.out && w.inn ? ' and ' : ''}${w.inn ? `${money(w.inn, true)} came from them` : ''} by transfer. Tap to say if it's you or someone else.`, act: 'who', id: k });
   { const inc = mainIncome(); if (inc && inc.freq === 'monthly' && (inc.day || parseISO(inc.start).getDate()) > 3 && !state.settings.payMonth && !state.settings.askedMonthStart && (state.settings.monthStartDay || 1) === 1) out.push({ icon: '📅', html: `Run your month <b>payday to payday</b>? “This month”, your limits and the month review would then match when your pay lands.`, act: 'ask-paymonth' }); }
   const lb = state.settings.lastBackup;
   if (state.txns.length > 15 && (!lb || daysBetween(lb, todayISO()) > 30)) out.push({ icon: '💾', html: `Save a backup. Your data only lives on this phone${lb ? ` (last backup ${fmtDay(lb)})` : ''}.`, act: 'export' });
@@ -1501,7 +1501,7 @@ function ownMoveTarget(desc, account, amount, date) {
       // (even after "TFR"): it's a move only if that account shows the money (the matching line in its statement), or has had this same
       // amount come in on about this day of the month before (the same monthly move)
       const bsWords = /\b(BS|B\/S|BLDG SOC|BUILDING SOC(IETY)?)\b/.test(D);
-      if (nums.length && (/\bMORTGAGE\b|\bLOAN\b/.test(D) || nums.some(n => state.txns.some(t => /\bMORTGAGE\b|\bLOAN\b/i.test(t.desc || '') && String(t.desc || '').includes(n))))) return false;
+      if (nums.length && (/\bMORTGAGE\b|\bLOAN\b/.test(D) || nums.some(n => [...state.txns, ...((ui.imp && ui.imp.rows) || []), ...((ui.imp && ui.imp.step && typeof rawImportRows === 'function' && ui.imp.account === account) ? (() => { try { return rawImportRows(); } catch (e) { return []; } })() : [])].some(t => /\bMORTGAGE\b|\bLOAN\b/i.test(t.desc || '') && String(t.desc || '').includes(n))))) return false;
       if (nums.length && !own4.length && !learned.length && (!STRONG_MOVE.test(D) || bsWords) && !/\b(SAVINGS?|SAVER|ISA)\b/.test(D)) {
         const amt = Number(amount) || 0, dom = x => parseISO(x).getDate(), near = (x, y) => { const g = Math.abs(dom(x) - dom(y)); return Math.min(g, 31 - g) <= 2; };
         const there = amt && date && state.txns.some(t => t.account === a.id && Math.abs(t.amount + amt) < 0.01 && Math.abs(daysBetween(t.date, date)) <= 4);
@@ -1535,13 +1535,16 @@ const whoWords = D => (String(D || '').toUpperCase().match(/[A-Z]+/g) || []).fil
 // the same person: the name words on the line are exactly the ones you answered about ("D PENHALLOW" or "PENHALLOW LETTINGS" isn't "PENHALLOW")
 const whoHas = (key, words) => { const ks = String(key || '').split(' ').filter(Boolean); if (!ks.length) return false; const ws = new Set(words.filter(w => w.length === 1 || /^[A-Z]{3,}$/.test(w))); return ks.every(w => ws.has(w)) && [...ws].every(w => ks.includes(w)); };
 // a name you said is you (or someone else) on a line worded differently: "S PENHALLOW FPO", "TRANSFER TO S PENHALLOW RENT"
+// "MR A SMITH" and "MRS A SMITH" are two people: once you've said which one is you, the other title isn't you
+const lineTitle = d => (String(d || '').toUpperCase().match(/\b(MRS|MR|MS|MISS|DR|MX)\b/) || [])[1] || '';
+const ownNameHit = (k, desc, ws) => whoHas(k, ws || whoWords(desc)) && (() => { const t = lineTitle(desc), L = (state.settings.ownTitles || {})[k]; return !t || !L || !L.length || L.includes(t); })();
 function applyOwnNames() {
   const mine = state.settings.ownNames || []; if (!mine.length) return 0;
   const own = new Set(state.accounts.map(a => a.id)); let n = 0;
   for (const t of state.txns) {
     if (t.source !== 'import' || t.userCat || t.catId === 'transfer' || t.toAccount || t.pairedWith || !own.has(t.account) || ['debtpay', 'refund', 'interest', 'fees'].includes(t.catId)) continue;
     if (!/\b(?:TO|FROM|FPO|FPI|FPS|SO|STO|TFR|TRF|TRANSFER|FASTER|BGC|BACS|BP)\b/i.test(t.desc || '')) continue;
-    const ws = whoWords(t.desc); if (!mine.some(k => whoHas(k, ws))) continue;
+    const ws = whoWords(t.desc); if (!mine.some(k => ownNameHit(k, t.desc, ws))) continue;
     t.catId = 'transfer'; delete t.askWho; n++;
   }
   return n;
@@ -1550,8 +1553,11 @@ const whoName = desc => whoWords(desc).map(w => w.length === 1 ? w : w[0] + w.sl
 function pairOwnTransfers() {
   applyOwnNames();
   const own = new Set(state.accounts.filter(a => !isDebtId(a.id)).map(a => a.id)); if (own.size < 2) return 0;
+  // a card top-up: "Apple Pay Top-Up" coming in, "CARD PAYMENT TO REVOLUT" going out. Only ever paired as a top-up.
+  const ownNameWords = id => state.accounts.filter(y => y.id !== id && !isDebtId(y.id)).flatMap(y => (String(y.name || '').toUpperCase().match(/[A-Z]{4,}/g) || []).filter(w => !OWN_GENERIC.test(w)));
+  const topUpish = t => /TOP.?UP/i.test(t.desc || '') || ownNameWords(t.account).some(w => hasWord1(String(t.desc || '').toUpperCase(), w));
   const used = new Set(state.txns.filter(t => t.pairedWith).map(t => t.id)); let n = 0;
-  const cand = state.txns.filter(t => own.has(t.account) && !used.has(t.id) && Math.abs(t.amount) >= 1 && !['debtpay', 'refund'].includes(t.catId) && (!t.billId || !!ownMoveTarget(t.desc, t.account, t.amount, t.date) || /STANDING ORDER|\bS\/O\b|TRANSFER|\bTFR\b/i.test(t.desc || '')) && !t.debtId && !CARD_BUY.test(String(t.desc || '').toUpperCase()) && !/DIRECT DEBIT|\bDD\b|\bD\/D\b/i.test(t.desc || ''));
+  const cand = state.txns.filter(t => own.has(t.account) && !used.has(t.id) && Math.abs(t.amount) >= 1 && !['debtpay', 'refund'].includes(t.catId) && (!t.billId || !!ownMoveTarget(t.desc, t.account, t.amount, t.date) || /STANDING ORDER|\bS\/O\b|TRANSFER|\bTFR\b/i.test(t.desc || '')) && !t.debtId && (!CARD_BUY.test(String(t.desc || '').toUpperCase()) || topUpish(t)) && !/DIRECT DEBIT|\bDD\b|\bD\/D\b/i.test(t.desc || ''));
   const STOP = /^(MR|MRS|MS|MISS|DR|FPS|FPI|FPO|FROM|PAYMENT|PAYMENTS|TRANSFER|MOBILE|ONLINE|BANK|BANKING|FASTER|REF|REFERENCE|STANDING|ORDER|CREDIT|DEBIT|INTERNAL|FUNDS|ACCOUNT|SAVINGS?|SAVER|JOINT|CURRENT|INTO|WITH|THANK|YOU|LTD|LIMITED|GBP|UK)$/;
   const toks = t => new Set((String(t.desc || '').toUpperCase().match(/[A-Z]{4,}/g) || []).filter(w => !STOP.test(w) && !OWN_GENERIC.test(w)));
   // ordinary payment words (FPS, FPO, "PAYMENT TO", MOBILE) are on every payment to anyone: only transfer words count
@@ -1562,6 +1568,7 @@ function pairOwnTransfers() {
   const topUp = (o, x) => /TOP.?UP/i.test(x.desc || '') && nameWords(x.account).some(w => hasWord1(String(o.desc || '').toUpperCase(), w));
   const score = (out, x) => {
     if (topUp(out, x) || topUp(x, out)) return 10.5;
+    if (CARD_BUY.test(String(out.desc || '').toUpperCase()) || CARD_BUY.test(String(x.desc || '').toUpperCase())) return 0;
     if (ownMoveTarget(out.desc, out.account, out.amount, out.date) === x.account || ownMoveTarget(x.desc, x.account, x.amount, x.date) === out.account) return 10 + (moveish(out) ? 0.5 : 0) + (moveish(x) ? 0.5 : 0) - (toks(x).size && toks(out).size && ![...toks(out)].some(w => toks(x).has(w)) ? 0.25 : 0);
     if (!plain(out) || !plain(x)) return 0;
     const a = toks(out), b = toks(x), shared = [...a].some(w => b.has(w));
@@ -1603,7 +1610,7 @@ function pairOwnTransfers() {
     if (CARD_BUY.test(D) || !/\b(?:TRANSFER|TFR|TRF|FPO|FPI|FPS|FASTER PAYMENT|STO|STANDING ORDER)\b|^\s*(?:TO|FROM)\s/.test(D) || !/(?:^|\s)(?:TO|FROM|FPO|FPI|FPS|TFR|TRF)?\s*\b[A-Z]\s+[A-Z]{3,}\b/.test(D.replace(/\b(?:TO|FROM|FPO|FPI|FPS|TFR|TRF|TRANSFER|FASTER|PAYMENT|STANDING|ORDER|STO|MOBILE|ONLINE)\b/g, ' '))) continue;
     const names = whoWords(D); if (!names.some(w => w.length === 1)) continue;
     const who = [...new Set(names)].sort().join(' ');
-    if ((state.settings.ownNames || []).some(k => whoHas(k, names))) { t.catId = 'transfer'; continue; }
+    if ((state.settings.ownNames || []).some(k => ownNameHit(k, t.desc, names))) { t.catId = 'transfer'; continue; }
     t.catId = t.amount > 0 ? 'other' : 'income';
     if (!(state.settings.otherNames || []).some(k => whoHas(k, names))) t.askWho = who;
   }
@@ -1621,7 +1628,7 @@ function pairOwnTransfers() {
     if (!long.length) continue;
     const names = whoWords(D).filter(w => w.length === 1 || long.includes(w));
     const who = [...new Set(names)].sort().join(' ');
-    if ((state.settings.ownNames || []).some(k => whoHas(k, names))) continue; // you said it's you: your own account the app doesn't track
+    if ((state.settings.ownNames || []).some(k => ownNameHit(k, t.desc, names))) continue; // you said it's you: your own account the app doesn't track
     t.catId = t.amount > 0 ? 'other' : 'income';
     if (!(state.settings.otherNames || []).some(k => whoHas(k, names))) t.askWho = who;
   }
@@ -4924,8 +4931,10 @@ const actions = {
       <button class="btn primary block" data-act="who-me" data-id="${esc(k)}">It's me: my own account the app doesn't track</button><p class="small muted">Then it's money moving, not spending or income.</p>
       <button class="btn block" data-act="who-other" data-id="${esc(k)}">Someone else</button><p class="small muted">Then money to them is spending and money from them is income.</p>`); },
   'who-me': el => { const k = el.dataset.id; state.settings.ownNames = [...new Set([...(state.settings.ownNames || []), k])];
+    { const titles = [...new Set(state.txns.filter(t => t.askWho === k).map(t => lineTitle(t.desc)).filter(Boolean))];
+      if (titles.length) state.settings.ownTitles = { ...(state.settings.ownTitles || {}), [k]: [...new Set([...((state.settings.ownTitles || {})[k] || []), ...titles])] }; }
     const ownIds = new Set(state.accounts.map(a => a.id));
-    for (const t of state.txns) if (t.askWho === k || (!t.askWho && t.source === 'import' && ownIds.has(t.account) && !t.userCat && ['other', 'income', 'housing', 'gifts'].includes(t.catId) && /\b(?:TO|FROM|FPO|FPI|SO|STO|TFR|TRF|TRANSFER)\b/i.test(t.desc || '') && whoHas(k, whoWords(t.desc)))) {
+    for (const t of state.txns) if (t.askWho === k || (!t.askWho && t.source === 'import' && ownIds.has(t.account) && !t.userCat && ['other', 'income', 'housing', 'gifts'].includes(t.catId) && /\b(?:TO|FROM|FPO|FPI|SO|STO|TFR|TRF|TRANSFER)\b/i.test(t.desc || '') && ownNameHit(k, t.desc))) {
       t.catId = 'transfer'; delete t.askWho; t.userCat = true;
     } save(); closeSheet(); render(); toast('Got it: counted as your own money moving'); },
   'who-other': el => { const k = el.dataset.id; state.settings.otherNames = [...new Set([...(state.settings.otherNames || []), k])]; for (const t of state.txns) if (t.askWho === k) delete t.askWho; save(); closeSheet(); render(); toast('Got it'); },
