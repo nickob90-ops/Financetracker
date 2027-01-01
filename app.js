@@ -2913,7 +2913,7 @@ function partRow(p = {}) {
 function debtForm(id, pre) {
   const d = id ? state.debts.find(x => x.id === id) : (pre || {});
   const v = (k, dp = 2) => d[k] != null && d[k] !== '' ? Number(d[k]).toFixed(dp) : '';
-  openSheet(`<h2>${id ? 'Edit' : 'Add'} debt</h2>
+  openSheet(`<h2>${id ? `Edit ${esc(d.name || 'debt')}` : 'Add a card or loan'}</h2>
     <label class="field"><span>Name</span><input type="text" id="dName" value="${esc(d.name || '')}" placeholder="e.g. Barclaycard, Car loan"></label>
     <label class="field"><span>Type</span><select id="dType">${['Credit card', 'Loan', 'Overdraft', 'Buy now pay later', 'Car finance', 'Store card', 'Other'].map(x => `<option ${d.type === x ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
     <div class="field-row"><label class="field"><span>Balance now (£)</span><input type="text" inputmode="decimal" id="dBal" value="${v('balance')}"></label>
@@ -2929,6 +2929,8 @@ function debtForm(id, pre) {
       <p class="tiny muted" style="margin-top:0">Add each deal from your statement. Whatever is left of the balance above is at the standard rate (the APR above), and each deal goes to that rate when it ends. Payments go to the highest rate first, then to the deal that ends soonest.</p>
       <div id="dParts">${(hasParts(d) ? d.parts : []).map(partRow).join('')}</div>
       <button class="btn block" data-act="part-add" style="margin-bottom:12px">＋ Add a balance</button>
+    </details>
+    <details ${d.stmtDay || debtLast4(d) ? '' : ''}><summary class="small muted" style="margin-bottom:10px">Statement day and card number (optional)</summary>
       <div class="field-row"><label class="field"><span>Statement day (optional)</span><input type="text" inputmode="numeric" id="dStmtDay" value="${d.stmtDay || ''}" placeholder="e.g. 9"></label>
       <label class="field"><span>Card ends in (optional)</span><input type="text" inputmode="numeric" id="dLast4" maxlength="4" value="${esc(debtLast4(d))}" placeholder="e.g. 1234"></label></div>
       <p class="tiny muted" style="margin-top:-4px">Some lenders keep a 0% deal going until the first statement on or after its end date. With a statement day, warnings use that date. The last 4 digits let statements find this card.</p>
@@ -3990,8 +3992,12 @@ function viewImport() {
         if (imp.needFor !== rows) { imp.needFor = rows; imp.need = idx.filter(k => rows[k].include && !rows[k].dup && rows[k].catId === 'other' && !moveLike(rows[k])); }
         const need = imp.need.filter(k => k < rows.length), rest = idx.filter(k => !need.includes(k));
         return (need.length ? `<div class="card"><h2>Check these first</h2><p class="tiny muted" style="margin-top:-6px">${need.length} the app couldn't sort. Pick a category (it'll remember), or leave them in Other.</p>${need.map(k => rowH(rows[k], k)).join('')}</div>` : '')
-          + `<div class="card">${need.length ? `<h2>The rest (${rest.length})</h2><p class="tiny muted" style="margin-top:-6px">These look right. No need to go through them unless you want to.</p>` : ''}${rest.map(k => rowH(rows[k], k)).join('')}
-        ${rows.length > shown.length ? `<p class="small muted">…and ${rows.length - shown.length} more (they'll be imported with their auto categories).</p>` : ''}</div>`; })()}
+          + (() => { const fold = rest.length > 8;
+            const by = {}; for (const k of rest) { const r = rows[k]; if (!r.include || r.dup || cat(r.catId).kind !== 'spend' || !(r.amount > 0)) continue; by[r.catId] = (by[r.catId] || 0) + r.amount; }
+            const top = Object.entries(by).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([c, v]) => `${cat(c).emoji || ''} ${esc(cat(c).name)} ${money(v, true)}`).join(' · ');
+            const list = rest.map(k => rowH(rows[k], k)).join('') + (rows.length > shown.length ? `<p class="small muted">…and ${rows.length - shown.length} more (they'll be imported with their auto categories).</p>` : '');
+            return `<div class="card">${need.length || fold ? `<h2>${need.length ? 'The rest' : 'Transactions'} (${rest.length})</h2><p class="tiny muted" style="margin-top:-6px">These look right. No need to go through them unless you want to.</p>` : ''}${top ? `<p class="small" style="margin:4px 0 8px">${top}</p>` : ''}
+              ${fold ? `<details class="imp-fold"><summary class="small">Show all ${rest.length}</summary>${list}</details>` : list}</div>`; })(); })()}
       <div class="btn-row"><button class="btn" data-act="imp-skip">Skip file</button><button class="btn primary" data-act="imp-commit">Import ${inc.length}</button></div>`;
   }
   return '';
@@ -4791,7 +4797,10 @@ function viewPlan() {
   const shared = state.accounts.filter(isShared);
   const income = incomeMonthly(), bills = r2(sum(myBills(), perMonth)), debts = activeDebts().length ? planBudget() : 0, moves = r2(movesMonthly() + toSavingsMonthly()), toShared = toSharedMonthly(), limits = totalBudget();
   const left = r2(income - bills - debts - moves - toShared);
-  let out = `<div class="card"><h2>A typical month${shared.length ? ' (your money)' : ''}</h2>`;
+  // a long page: jump straight to the part you want
+  const ya = yearAheadHTML(), su = savingUpHTML(), fy = fiveYearsHTML();
+  let out = `<div class="jump-row">${[ya && ['p-year', '📅 Year ahead'], su && ['p-save', '🫙 Yearly bills'], fy && ['p-five', '🔭 5 years'], ['p-income', '💷 Income'], ['p-bills', '🧾 Bills']].filter(Boolean).map(([id, t]) => `<button class="chip" data-act="jump" data-id="${id}">${t}</button>`).join('')}</div>`;
+  out += `<div class="card"><h2>A typical month${shared.length ? ' (your money)' : ''}</h2>`;
   if (!income && !bills) out += `<p class="small muted" style="margin-top:0">Add your income and bills below (or add statements and let the app find them) to see how your month adds up.</p>`;
   else out += `<table class="data plan-table"><tr><td>Money coming in</td><td class="n good">+${money(income)}</td></tr>
       <tr><td>Bills & regular payments</td><td class="n">−${money(bills)}</td></tr>
@@ -4812,12 +4821,12 @@ function viewPlan() {
       ${m.potIn ? ` ${m.ins.filter(x => x.pot).map(x => esc(x.name)).join(' and ')} (${money(m.potIn, true)} a month) isn't counted, because it's set aside in ${m.pots.filter(p => p.incomeId).map(p => esc(p.name)).join(' and ')}.` : ''}
       Not counted as your money.</p></div>`;
   }
-  out += `<div class="btn-row" style="margin:0 0 14px"><button class="btn" data-act="payday">💷 Payday plan</button><button class="btn" data-act="review">📊 Last month</button></div>`;
-  out += yearAheadHTML() + savingUpHTML() + fiveYearsHTML();
-  out += `<h2 class="section">Money coming in</h2><div class="card">` +
+  out += `<div class="btn-row" style="margin:0 0 10px"><button class="btn" data-act="payday">💷 Payday plan</button><button class="btn" data-act="review">📊 Last month</button></div>`;
+  out += `<div id="p-year">${ya}</div><div id="p-save">${su}</div><div id="p-five">${fy}</div>`;
+  out += `<h2 class="section" id="p-income">Money coming in</h2><div class="card">` +
     (state.incomes.length ? state.incomes.map(incomeRow).join('') : `<p class="small muted" style="margin-top:0">Salary, Child Benefit and so on. Say where each should go (e.g. Child Benefit → Kids savings) and the app reminds you to move it.</p>`) +
     `<button class="btn block" data-act="inc-form" style="margin-top:10px">＋ Add income</button></div>`;
-  out += `<h2 class="section">Bills & regular payments</h2>` + viewBills();
+  out += `<h2 class="section" id="p-bills">Bills & regular payments</h2>` + viewBills();
   return out;
 }
 
@@ -5071,6 +5080,7 @@ const actions = {
   'del-debt': el => removeSheet(el.dataset.id),
   'rm-go': el => { const id = el.dataset.id, sel = $('#rmTo'), to = sel ? sel.value : '__del', name = placeName(id); if (sel && !to) return toast('Choose what happens to its transactions'); removePlace(id, to); save(); closeSheet(); render(); toast(to && to !== '__del' ? `Merged into ${placeName(to)} ✓` : `${name} deleted`); },
   'debt-detail': el => debtDetail(el.dataset.id),
+  jump: el => { const t = document.getElementById(el.dataset.id); if (t) t.scrollIntoView({ behavior: 'smooth', block: 'start' }); },
   'debt-pay': el => debtPaySheet(el.dataset.id),
   'save-pay': el => savePay(el.dataset.id),
   'debt-stmt': el => debtStmtSheet(el.dataset.id),

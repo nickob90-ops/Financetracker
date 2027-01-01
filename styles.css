@@ -320,3 +320,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); height: 32px; }
 .sort-list li > .grow { flex: 1 1 100%; min-width: 0; }
 .sort-list li > .grow .tiny { word-break: break-word; }
 .sort-list li > select, .sort-list li > input { flex: 1 1 100%; width: 100%; }
+details.imp-fold > summary { padding: 8px 0; color: var(--accent, #2563eb); font-weight: 600; }
+details.imp-fold[open] > summary { margin-bottom: 6px; }
+.jump-row { display: flex; gap: 8px; overflow-x: auto; margin: 0 -16px 14px; padding: 0 16px 2px; scrollbar-width: none; }
+.jump-row::-webkit-scrollbar { display: none; }
+.jump-row .chip { flex: none; white-space: nowrap; }
+[id^="p-"] { scroll-margin-top: 80px; }
